@@ -3,7 +3,7 @@
 A private Telegram bot that periodically checks [xkcd](https://xkcd.com/) and sends newly published comics to approved users.
 Made almost entirely by AI. Including this README.
 
-The bot sends each comic as three messages: the linked title (with a link to [Explain xkcd](https://www.explainxkcd.com/) on a second line), the image or a fallback link, and the alt text in a spoiler. None of the links show a preview. It also supports on-demand comic lookup and navigation.
+The bot sends each comic as three messages: a header (the linked title, the comic number, and a link to [Explain xkcd](https://www.explainxkcd.com/), one per line), the image or a fallback link, and the alt text in a spoiler. None of the links show a preview. It also supports on-demand comic lookup and navigation.
 
 ## Features
 
@@ -173,7 +173,14 @@ python tests/test_sim.py
 
 The test replaces the Telegram HTTP layer and xkcd responses with mocks, so it does not require network access or a real bot token.
 
-The GitHub Actions workflow builds the Docker image, runs this simulation inside it, and then publishes the image to GHCR for pushes to `main` and manual runs. Pull requests build and test the image but do not publish it; a PR's image is published only after it is merged.
+Types are checked with `mypy --strict`:
+
+```sh
+pip install -r requirements-dev.txt
+mypy --strict bot.py xkcd.py store.py healthcheck.py tests/test_sim.py
+```
+
+The GitHub Actions workflow builds the Docker image, type-checks it, runs this simulation inside it, and then publishes the image to GHCR for pushes to `main` and manual runs. Pull requests build and test the image but do not publish it; a PR's image is published only after it is merged.
 
 ## Updates and deployment
 
@@ -198,6 +205,7 @@ The healthcheck and the bot also have separate failure reporting:
 | `xkcd.py` | xkcd API calls, image validation, retries, and Telegram delivery |
 | `store.py` | JSON persistence and per-user delivery state |
 | `healthcheck.py` | Docker heartbeat healthcheck |
+| `requirements-dev.txt` | Tools used only by CI and local checks (mypy) |
 | `Dockerfile` | Container build |
 | `docker-compose.yml` | Container deployment example |
 | `tests/test_sim.py` | End-to-end simulated test |

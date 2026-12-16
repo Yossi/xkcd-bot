@@ -193,10 +193,13 @@ async def with_retry[T](fn: Callable[..., Awaitable[T]], *args: Any, **kwargs: A
 
 
 async def send_comic(bot: Bot, chat_id: int, comic: Comic) -> None:
-    """Send one comic as three messages: title (with the explainxkcd link on a
-    second line), image, alt text."""
-    title = html.escape(f"#{comic.num}: {comic.title}")
-    header = f'<a href="{comic.page_url}">{title}</a>\n<a href="{comic.explain_url}">explain xkcd</a>'
+    """Send one comic as three messages: a header (linked title, comic number and
+    explainxkcd link, one per line), the image, and the alt text."""
+    header = (
+        f'<a href="{comic.page_url}">{html.escape(comic.title)}</a>\n'
+        f"#{comic.num}\n"
+        f'<a href="{comic.explain_url}">explain xkcd</a>'
+    )
     await with_retry(bot.send_message, chat_id, header)
 
     sent_image = False

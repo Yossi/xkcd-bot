@@ -1,0 +1,2 @@
+# Only used by CI and local checks, never installed in the image.
+mypy==2.5.0

@@ -37,6 +37,17 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # ...type-check it (inside the image, so it sees the shipped Python and
+      # library versions; --user root because mypy gets installed on the fly)...
+      - name: Type check
+        run: |
+          docker run --rm --user root -w /app \
+            -v "$PWD/tests:/tests:ro" \
+            -v "$PWD/requirements-dev.txt:/requirements-dev.txt:ro" \
+            xkcd-bot:test \
+            sh -c "pip install --quiet --root-user-action=ignore -r /requirements-dev.txt \
+              && mypy --strict bot.py xkcd.py store.py healthcheck.py /tests/test_sim.py"
+
       # ...and run the simulated end-to-end test inside it.
       - name: Test image
         run: |
