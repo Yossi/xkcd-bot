@@ -2,7 +2,8 @@ services:
   xkcd-bot:
     # Built and pushed by GitHub Actions on every push to main.
     # Must be all lowercase: ghcr.io/<github-user>/<repo>:latest
-    image: ghcr.io/YOUR_GITHUB_USER/xkcd-bot:latest
+    image: ghcr.io/yossi/xkcd-bot:latest
+    
     pull_policy: always
     container_name: xkcd-bot
     restart: unless-stopped
