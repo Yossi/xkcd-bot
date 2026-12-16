@@ -113,6 +113,7 @@ async def main():
     allmsgs = sent_to(1, n0, ("sendMessage",))
     check(all(json.loads(p["link_preview_options"])["is_disabled"] if isinstance(p.get("link_preview_options"), str) else p["link_preview_options"]["is_disabled"] for n, p in allmsgs), "link previews disabled on every text message")
     check(os.path.exists(os.environ["HEARTBEAT_FILE"]), "heartbeat file touched")
+    check(B.store.users[1]["cursor"] == 3000, "cursor follows pushed comics")
 
     # --- stranger flow
     n0 = len(calls)
@@ -167,6 +168,20 @@ async def main():
     check("doesn't exist" in sent_to(42, n0)[0][1]["text"], "/xkcd 404 -> doesn't exist")
     n0 = len(calls); await feed(msg_update(42, "/random")); check(len(sent_to(42, n0)) == 4, "/random")
     n0 = len(calls); await feed(msg_update(42, "/latest")); check("#3008" in sent_to(42, n0)[0][1]["text"], "/latest")
+
+    # --- /prev and /next step relative to the last comic seen
+    n0 = len(calls); await feed(msg_update(42, "/prev"))
+    check("#3007" in sent_to(42, n0)[0][1]["text"], "/prev -> #3007 (after /latest showed #3008)")
+    n0 = len(calls); await feed(msg_update(42, "/next"))
+    check("#3008" in sent_to(42, n0)[0][1]["text"], "/next -> #3008")
+    n0 = len(calls); await feed(msg_update(42, "/next"))
+    check(len(sent_to(42, n0)) == 1 and "latest" in sent_to(42, n0)[0][1]["text"], "/next at the latest -> message, no comic")
+    await feed(msg_update(42, "/xkcd 405")); n0 = len(calls); await feed(msg_update(42, "/prev"))
+    check("#403" in sent_to(42, n0)[0][1]["text"], "/prev skips nonexistent #404")
+    await feed(msg_update(42, "/xkcd 403")); n0 = len(calls); await feed(msg_update(42, "/next"))
+    check("#405" in sent_to(42, n0)[0][1]["text"], "/next skips nonexistent #404")
+    await feed(msg_update(42, "/xkcd 1")); n0 = len(calls); await feed(msg_update(42, "/prev"))
+    check("first" in sent_to(42, n0)[0][1]["text"], "/prev at #1 -> message")
 
     # --- admin-only commands
     n0 = len(calls); await feed(msg_update(42, "/users")); check("Admin only" in sent_to(42, n0)[0][1]["text"], "/users denied to non-admin")

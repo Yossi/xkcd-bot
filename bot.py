@@ -250,6 +250,7 @@ HELP_TEXT = (
     "/latest – the newest comic\n"
     "/random – a random comic\n"
     "/xkcd 927 – a specific comic\n"
+    "/prev, /next – step back/forward from the last comic you saw\n"
     "/pause – stop new-comic notifications\n"
     "/resume – turn them back on"
 )
@@ -269,6 +270,10 @@ async def deliver(update, ctx, getter):
             await update.effective_message.reply_text("That comic doesn't exist.")
             return
         await send_comic(ctx.bot, update.effective_chat.id, comic)
+        rec = store.users.get(update.effective_user.id)
+        if rec is not None:
+            rec["cursor"] = comic.num  # for /prev and /next
+            store.save()
     except Exception:
         log.exception("on-demand comic failed")
         await update.effective_message.reply_text("Couldn't fetch that right now, try again in a bit.")
@@ -295,6 +300,35 @@ async def cmd_xkcd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("Usage: /xkcd 927")
         return
     await deliver(update, ctx, lambda: xk.get_comic(int(arg)))
+
+
+async def step(update, ctx, direction):
+    """/prev and /next: move relative to the last comic this user saw."""
+    msg = update.effective_message
+    rec = store.users[update.effective_user.id]
+    try:
+        latest = await xk.latest_num()
+    except Exception:
+        log.exception("couldn't fetch latest for /next|/prev")
+        await msg.reply_text("Couldn't reach xkcd right now, try again in a bit.")
+        return
+    num = (rec.get("cursor") or latest) + direction
+    if num == 404:  # the joke comic that doesn't exist
+        num += direction
+    if num > latest:
+        await msg.reply_text("You're already at the latest comic.")
+    elif num < 1:
+        await msg.reply_text("That's the very first comic.")
+    else:
+        await deliver(update, ctx, lambda: xk.get_comic(num))
+
+
+async def cmd_next(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await step(update, ctx, +1)
+
+
+async def cmd_prev(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await step(update, ctx, -1)
 
 
 async def cmd_pause(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -380,6 +414,7 @@ async def run_check(bot):
                     cache[num] = await xk.get_comic(num)  # None => comic doesn't exist (#404)
                 if cache[num] is not None:
                     await send_comic(bot, uid, cache[num])
+                    rec["cursor"] = num
                     log.info("sent #%s to %s", num, uid)
                 rec["last_sent"] = num
                 store.save()
@@ -452,6 +487,8 @@ async def post_init(app: Application):
         BotCommand("latest", "The newest comic"),
         BotCommand("random", "A random comic"),
         BotCommand("xkcd", "A specific comic, e.g. /xkcd 927"),
+        BotCommand("prev", "The comic before the last one you saw"),
+        BotCommand("next", "The comic after the last one you saw"),
         BotCommand("pause", "Stop new-comic notifications"),
         BotCommand("resume", "Turn notifications back on"),
         BotCommand("help", "Show commands"),
@@ -496,6 +533,8 @@ def build_app():
     app.add_handler(CommandHandler("latest", cmd_latest))
     app.add_handler(CommandHandler("random", cmd_random))
     app.add_handler(CommandHandler("xkcd", cmd_xkcd))
+    app.add_handler(CommandHandler("prev", cmd_prev))
+    app.add_handler(CommandHandler("next", cmd_next))
     app.add_handler(CommandHandler("pause", cmd_pause))
     app.add_handler(CommandHandler("resume", cmd_resume))
     app.add_handler(CommandHandler("users", cmd_users))
