@@ -40,7 +40,7 @@ from telegram.ext import (
 )
 
 from store import APPROVED, PENDING, REJECTED, Store, deliverable
-from xkcd import XkcdClient, send_comic, with_retry
+from xkcd import NOT_FOUND_NUM, XkcdClient, send_comic, with_retry
 
 # ---------------------------------------------------------------- CONFIG ----
 
@@ -300,10 +300,10 @@ async def cmd_latest(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def cmd_random(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     async def pick():
         latest = await xk.latest_num()
-        while True:  # retry if we land on the nonexistent #404
-            comic = await xk.get_comic(random.randint(1, latest))
-            if comic:
-                return comic
+        while True:
+            num = random.randint(1, latest)
+            if num != NOT_FOUND_NUM:  # #404 is reachable via /xkcd, /next, /prev, but never random
+                return await xk.get_comic(num)
 
     await deliver(update, ctx, pick)
 
@@ -327,8 +327,6 @@ async def step(update, ctx, direction):
         await msg.reply_text("Couldn't reach xkcd right now, try again in a bit.")
         return
     num = (rec.get("cursor") or latest) + direction
-    if num == 404:  # the joke comic that doesn't exist
-        num += direction
     if num > latest:
         await msg.reply_text("You're already at the latest comic.")
     elif num < 1:
@@ -425,7 +423,7 @@ async def run_check(bot):
                 if not deliverable(rec):  # paused/removed mid-delivery
                     break
                 if num not in cache:
-                    cache[num] = await xk.get_comic(num)  # None => comic doesn't exist (#404)
+                    cache[num] = await xk.get_comic(num)  # None => no such comic
                 if cache[num] is not None:
                     await send_comic(bot, uid, cache[num])
                     rec["cursor"] = num

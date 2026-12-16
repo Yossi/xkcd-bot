@@ -29,6 +29,8 @@ The bot sends each comic as three messages: the linked title (with a link to [Ex
 | `/pause` | Pause new-comic notifications |
 | `/resume` | Resume notifications and skip comics released while paused |
 
+Comic #404 doesn't exist on xkcd (that's the joke), so the bot makes one up: the title "Not Found", the text "This comic not found." where the image would be, and "This message intentionally left blank." as the alt text. It is reachable with `/xkcd 404`, `/prev` and `/next`, but `/random` never picks it.
+
 ### Admin only
 
 | Command | Description |

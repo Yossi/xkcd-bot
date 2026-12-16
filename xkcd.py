@@ -36,7 +36,8 @@ class Comic:
     num: int
     title: str
     alt: str
-    image: Image | None  # None => post "see main site" instead
+    image: Image | None  # None => post fallback_text (or "see main site") instead
+    fallback_text: str | None = None  # HTML-safe text to post in place of the image
 
     @property
     def page_url(self):
@@ -45,6 +46,19 @@ class Comic:
     @property
     def explain_url(self):
         return f"https://www.explainxkcd.com/wiki/index.php/{self.num}"
+
+
+# #404 is the joke comic: xkcd.com/404 is the server's "not found" page, so there's
+# no JSON for it. explain xkcd lists it as "404: Not Found" and notes it has no
+# title text, so the alt text below is our own invention.
+NOT_FOUND_NUM = 404
+NOT_FOUND_COMIC = Comic(
+    num=NOT_FOUND_NUM,
+    title="Not Found",
+    alt="This message intentionally left blank.",
+    image=None,
+    fallback_text="This comic not found.",
+)
 
 
 # ----------------------------------------------------------------- fetching ----
@@ -75,7 +89,10 @@ class XkcdClient:
 
     async def get_comic(self, num=None):
         """Fetch a comic (latest if num is None). Returns None if it doesn't exist
-        (e.g. #404). Network errors propagate."""
+        (e.g. a number past the latest). Network errors propagate. #404 is
+        synthesized, see NOT_FOUND_COMIC."""
+        if num == NOT_FOUND_NUM:
+            return NOT_FOUND_COMIC
         data = await self._fetch_json(num)
         if data is None:
             return None
@@ -193,6 +210,7 @@ async def send_comic(bot, chat_id, comic):
             # Telegram rejected the image (odd dimensions etc.): degrade gracefully.
             log.warning("#%s: Telegram rejected image (%s), using main site", comic.num, e)
     if not sent_image:
-        await with_retry(bot.send_message, chat_id, f'<a href="{comic.page_url}">See main site</a>')
+        text = comic.fallback_text or f'<a href="{comic.page_url}">See main site</a>'
+        await with_retry(bot.send_message, chat_id, text)
 
     await with_retry(bot.send_message, chat_id, f"<tg-spoiler>{html.escape(comic.alt)}</tg-spoiler>")
