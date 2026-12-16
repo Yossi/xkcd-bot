@@ -45,8 +45,8 @@ from xkcd import XkcdClient, send_comic, with_retry
 # ---------------------------------------------------------------- CONFIG ----
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-# Your numeric Telegram user id. (CHAT_ID is the old name, still accepted.)
-ADMIN_ID = int(os.environ.get("ADMIN_CHAT_ID") or os.environ.get("CHAT_ID") or 0)
+# Your numeric Telegram user id.
+ADMIN_ID = int(os.environ.get("ADMIN_CHAT_ID") or 0)
 # xkcd publishes Mon/Wed/Fri, so checking every 30 min is plenty.
 CHECK_INTERVAL = int(os.environ.get("CHECK_INTERVAL_SECONDS", "1800"))
 STATE_FILE = os.environ.get("STATE_FILE", "/data/state.json")

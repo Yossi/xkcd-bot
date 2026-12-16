@@ -86,29 +86,29 @@ def sent_to(chat, since=0, methods=("sendMessage","sendPhoto","sendAnimation")):
     return [(n, p) for n, p in calls[since:] if n in methods and int(p.get("chat_id", 0)) == chat]
 
 async def main():
-    # legacy state file → migration
-    json.dump({"last_sent": 2990}, open(os.environ["STATE_FILE"], "w"))
-    app = B.build_app()
+    app = B.build_app()  # no state file: a fresh install
     B.xk.http = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
     await app.initialize(); await app.post_init(app)
     ctx = types.SimpleNamespace(bot=app.bot)
     feed = lambda d: app.process_update(Update.de_json(d, app.bot))
 
-    check(B.store.users[1]["last_sent"] == 2990, "legacy state migrated to admin last_sent=2990")
+    n0 = len(calls); await B.check_job(ctx)
+    check(len(sent_to(1, n0)) == 0 and B.store.users[1]["last_sent"] == 3000, "fresh install: admin seeded at the latest comic, nothing sent")
+    B.store.users[1]["last_sent"] = 2990; B.store.save()  # now pretend the bot was down for 10 comics
 
     # --- catch-up delivery of 2991..3000 to admin
     n0 = len(calls)
     await B.check_job(ctx)
     texts = [p.get("text") for n, p in sent_to(1, n0, ("sendMessage",))]
     photos = [1 for n, p in sent_to(1, n0, ("sendPhoto",))]
-    check(len(photos) == 10 and len(texts) == 30, "admin caught up on 10 comics (30 text msgs + 10 photos)")
+    check(len(photos) == 10 and len(texts) == 20, "admin caught up on 10 comics (20 text msgs + 10 photos)")
     # first comic: order title, photo, alt, explain
-    seq = [n for n, p in sent_to(1, n0)][:4]
-    check(seq == ["sendMessage", "sendPhoto", "sendMessage", "sendMessage"], f"message order {seq}")
+    seq = [n for n, p in sent_to(1, n0)][:3]
+    check(seq == ["sendMessage", "sendPhoto", "sendMessage"], f"message order {seq}")
     t = sent_to(1, n0)
-    check(t[0][1]["text"] == '<a href="https://xkcd.com/2991/">#2991: Title &lt;2991&gt; &amp; co</a>', "title: number, escaped, linked")
+    check(t[0][1]["text"] == '<a href="https://xkcd.com/2991/">#2991: Title &lt;2991&gt; &amp; co</a>\n<a href="https://www.explainxkcd.com/wiki/index.php/2991">explain xkcd</a>', "message 1: linked title with number (escaped) + explainxkcd link on line 2")
     check(t[2][1]["text"] == "<tg-spoiler>alt &lt;b&gt;2991&lt;/b&gt;</tg-spoiler>", "alt text in spoiler, escaped")
-    check(t[3][1]["text"] == '<a href="https://www.explainxkcd.com/wiki/index.php/2991">explain xkcd</a>', "explainxkcd link")
+    check(len(sent_to(1, n0)) == 30, "exactly 3 messages per comic (no separate explain message)")
     check(t[0][1].get("parse_mode") == "HTML", "parse_mode HTML")
     allmsgs = sent_to(1, n0, ("sendMessage",))
     check(all(json.loads(p["link_preview_options"])["is_disabled"] if isinstance(p.get("link_preview_options"), str) else p["link_preview_options"]["is_disabled"] for n, p in allmsgs), "link previews disabled on every text message")
@@ -143,7 +143,7 @@ async def main():
     n0 = len(calls); await B.check_job(ctx)
     for chat in (1, 42):
         s = sent_to(chat, n0)
-        check([n for n, p in s] == ["sendMessage", "sendMessage", "sendMessage", "sendMessage"] and "See main site" in s[1][1]["text"], f"special comic -> 'See main site' for {chat}")
+        check([n for n, p in s] == ["sendMessage", "sendMessage", "sendMessage"] and "See main site" in s[1][1]["text"], f"special comic -> 'See main site' for {chat}")
     state["latest"] = 3005; n0 = len(calls)
     await B.check_job(ctx)
     check(len(sent_to(42, n0, ("sendPhoto",))) == 4, "4 normal comics sent as photos (3002-3005)")
@@ -153,20 +153,20 @@ async def main():
     # --- pause / resume
     await feed(msg_update(42, "/pause", name="Bob")); state["latest"] = 3007
     n0 = len(calls); await B.check_job(ctx)
-    check(len(sent_to(42, n0)) == 0 and len(sent_to(1, n0)) == 4, "paused user skipped, admin still served")
+    check(len(sent_to(42, n0)) == 0 and len(sent_to(1, n0)) == 3, "paused user skipped, admin still served")
     await feed(msg_update(42, "/resume")); state["latest"] = 3008
     n0 = len(calls); await B.check_job(ctx)
-    check(len(sent_to(42, n0)) == 4, "resumed user gets only comic after resume (3008)")
+    check(len(sent_to(42, n0)) == 3, "resumed user gets only comic after resume (3008)")
     check("3008" in sent_to(42, n0)[0][1]["text"], "…which is #3008")
 
     # --- on-demand commands
     n0 = len(calls); await feed(msg_update(42, "/xkcd 927"))
-    check(len(sent_to(42, n0)) == 4 and "#927" in sent_to(42, n0)[0][1]["text"], "/xkcd 927")
+    check(len(sent_to(42, n0)) == 3 and "#927" in sent_to(42, n0)[0][1]["text"], "/xkcd 927")
     n0 = len(calls); await feed(msg_update(42, "/xkcd nope"))
     check("Usage" in sent_to(42, n0)[0][1]["text"], "/xkcd bad arg -> usage")
     n0 = len(calls); await feed(msg_update(42, "/xkcd 404"))
     check("doesn't exist" in sent_to(42, n0)[0][1]["text"], "/xkcd 404 -> doesn't exist")
-    n0 = len(calls); await feed(msg_update(42, "/random")); check(len(sent_to(42, n0)) == 4, "/random")
+    n0 = len(calls); await feed(msg_update(42, "/random")); check(len(sent_to(42, n0)) == 3, "/random")
     n0 = len(calls); await feed(msg_update(42, "/latest")); check("#3008" in sent_to(42, n0)[0][1]["text"], "/latest")
 
     # --- /prev and /next step relative to the last comic seen

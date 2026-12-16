@@ -14,7 +14,6 @@ File format:
   }
 }
 
-The old single-user format ({"last_sent": N}) is migrated automatically.
 Everything runs on one asyncio thread, so no locking is needed.
 """
 
@@ -31,7 +30,6 @@ class Store:
         self.path = path
         self.users = {}  # int user id -> record dict
         self.latest_seen = None
-        self._legacy_last_sent = None
         self._load()
 
     def _load(self):
@@ -41,7 +39,6 @@ class Store:
         except FileNotFoundError:
             return
         self.latest_seen = raw.get("latest_seen")
-        self._legacy_last_sent = raw.get("last_sent")
         for uid, rec in raw.get("users", {}).items():
             self.users[int(uid)] = rec
 
@@ -56,7 +53,7 @@ class Store:
         os.replace(tmp, self.path)
 
     def ensure_admin(self, admin_id):
-        """Make sure the admin exists as an approved user (migrating old state)."""
+        """Make sure the admin exists as an approved user."""
         rec = self.users.get(admin_id)
         if rec is None:
             rec = {
@@ -66,7 +63,7 @@ class Store:
                 "active": True,
                 "paused": False,
                 # None => seeded from the latest comic on the first check.
-                "last_sent": self._legacy_last_sent,
+                "last_sent": None,
             }
             self.users[admin_id] = rec
             self.save()

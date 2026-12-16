@@ -3,7 +3,7 @@
 A private Telegram bot that periodically checks [xkcd](https://xkcd.com/) and sends newly published comics to approved users.
 Made almost entirely by AI. Including this README.
 
-The bot sends each comic as four messages: the linked title, the image or a fallback link, the alt text in a spoiler, and a link to [Explain xkcd](https://www.explainxkcd.com/). It also supports on-demand comic lookup and navigation.
+The bot sends each comic as three messages: the linked title (with a link to [Explain xkcd](https://www.explainxkcd.com/) on a second line), the image or a fallback link, and the alt text in a spoiler. None of the links show a preview. It also supports on-demand comic lookup and navigation.
 
 ## Features
 
@@ -12,6 +12,7 @@ The bot sends each comic as four messages: the linked title, the image or a fall
 - Protects access with an approve/reject request flow
 - Supports pausing and resuming notifications
 - Handles animated GIFs, transparent images, and oversized or incompatible images
+- Alerts the admin about repeated failures, unexpected errors, and users who block the bot
 
 ## Commands
 
@@ -35,7 +36,7 @@ The bot sends each comic as four messages: the linked title, the image or a fall
 | `/users` | Review users and approve or remove access |
 | `/status` | Show delivery and bot health status |
 
-New users receive a waiting message. The admin receives an approval request with **Approve** and **Reject** buttons.
+New users receive a waiting message. The admin receives an approval request with **Approve** and **Reject** buttons. Until a user is approved, and after they are rejected, their messages are ignored.
 
 ## Requirements
 
@@ -144,10 +145,11 @@ State is stored in `STATE_FILE` as JSON. It includes:
 - Approved, pending, and rejected users
 - Per-user pause, active, and delivery status
 - The last comic sent to each user
+- The last comic each user saw, which `/prev` and `/next` move from
 
 The state file is updated atomically through a temporary file.
 
-When a comic fetch or delivery fails, the bot keeps delivery progress and retries it on a later check. A comic is marked as delivered after sending succeeds; a blocked bot marks that user's account inactive until they message the bot again.
+When a comic fetch or delivery fails, the bot keeps delivery progress and retries it on a later check. A comic is marked as delivered after sending succeeds; a blocked bot marks that user's account inactive until they message the bot again. Delivery is at-least-once: if sending fails partway through a comic, the whole comic is sent again on the next check, so a message may occasionally repeat.
 
 ## Image handling
 
@@ -157,7 +159,7 @@ Before sending an image, the bot verifies Telegram compatibility:
 - Maximum width plus height: 10,000 pixels
 - Maximum aspect ratio: 20:1
 
-Animated GIFs are sent as animations. Transparency is flattened onto white because Telegram's dark theme can otherwise render transparent areas as black. Special or interactive comics are linked from the xkcd main site instead.
+Animated GIFs are sent as animations. Transparency is flattened onto white because Telegram's dark theme can otherwise render transparent areas as black. Special or interactive comics (those with extra parts or a non-image file, or listed in `MAIN_SITE_ONLY`) are linked from the xkcd main site instead, and so is any image Telegram rejects.
 
 ## Testing
 
@@ -169,7 +171,13 @@ python tests/test_sim.py
 
 The test replaces the Telegram HTTP layer and xkcd responses with mocks, so it does not require network access or a real bot token.
 
-The GitHub Actions workflow builds the Docker image, runs this simulation inside the image, and publishes the tested image to GHCR for pushes and manual dispatches. Pull requests build and test the image but do not publish it.
+The GitHub Actions workflow builds the Docker image, runs this simulation inside it, and then publishes the image to GHCR for pushes to `main` and manual runs. Pull requests build and test the image but do not publish it; a PR's image is published only after it is merged.
+
+## Updates and deployment
+
+Dependabot opens weekly pull requests for the Python libraries, the Docker base image, and the GitHub Actions versions. Merging one pushes to `main`, which tests and publishes a new `:latest` image (each image is also tagged with its commit SHA, which can be used to roll back).
+
+Deployment is whatever pulls `:latest` on a schedule. The author's setup is a Dockhand auto-update on a TrueNAS box, so a push reaches the running container a few minutes after the build finishes.
 
 ## Healthcheck
 
@@ -178,8 +186,7 @@ The Docker healthcheck passes while `HEARTBEAT_FILE` was updated recently. Its m
 The healthcheck and the bot also have separate failure reporting:
 
 - Docker health becomes unhealthy if check cycles stop
-- The bot alerts the admin after `ALERT_AFTER_FAILURES` consecutive xkcd check failures
-- The alert stops and a recovery message is sent after a successful check
+- The bot alerts the admin once after `ALERT_AFTER_FAILURES` consecutive failed checks (xkcd unreachable, or deliveries failing), then sends a recovery message when a check succeeds again
 
 ## Project structure
 
@@ -192,3 +199,5 @@ The healthcheck and the bot also have separate failure reporting:
 | `Dockerfile` | Container build |
 | `docker-compose.yml` | Container deployment example |
 | `tests/test_sim.py` | End-to-end simulated test |
+| `.github/workflows/docker.yml` | CI: test the image, publish it to GHCR |
+| `.github/dependabot.yml` | Weekly dependency update PRs |

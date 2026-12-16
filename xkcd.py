@@ -1,5 +1,5 @@
 """Everything xkcd-specific: fetching comics, vetting images, and sending one
-comic to a Telegram chat as four messages.
+comic to a Telegram chat as three messages.
 
 Link-preview suppression and HTML parse mode come from the Application's
 `Defaults` (see bot.py), so they apply to every message sent here.
@@ -169,9 +169,11 @@ async def with_retry(fn, *args, **kwargs):
 
 
 async def send_comic(bot, chat_id, comic):
-    """Send one comic as four messages: title, image, alt text, explainxkcd."""
+    """Send one comic as three messages: title (with the explainxkcd link on a
+    second line), image, alt text."""
     title = html.escape(f"#{comic.num}: {comic.title}")
-    await with_retry(bot.send_message, chat_id, f'<a href="{comic.page_url}">{title}</a>')
+    header = f'<a href="{comic.page_url}">{title}</a>\n<a href="{comic.explain_url}">explain xkcd</a>'
+    await with_retry(bot.send_message, chat_id, header)
 
     sent_image = False
     if comic.image:
@@ -194,4 +196,3 @@ async def send_comic(bot, chat_id, comic):
         await with_retry(bot.send_message, chat_id, f'<a href="{comic.page_url}">See main site</a>')
 
     await with_retry(bot.send_message, chat_id, f"<tg-spoiler>{html.escape(comic.alt)}</tg-spoiler>")
-    await with_retry(bot.send_message, chat_id, f'<a href="{comic.explain_url}">explain xkcd</a>')
