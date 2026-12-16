@@ -29,7 +29,7 @@ jobs:
 
       # Build the exact image we'd ship (same Python, same pinned deps)...
       - name: Build image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true
@@ -56,7 +56,7 @@ jobs:
 
       - name: Publish image
         if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
