@@ -1,0 +1,197 @@
+"""Everything xkcd-specific: fetching comics, vetting images, and sending one
+comic to a Telegram chat as four messages.
+
+Link-preview suppression and HTML parse mode come from the Application's
+`Defaults` (see bot.py), so they apply to every message sent here.
+"""
+
+import asyncio
+import html
+import io
+import logging
+from dataclasses import dataclass
+
+import httpx
+from PIL import Image as PILImage
+from telegram import InputFile
+from telegram.error import BadRequest, NetworkError, RetryAfter
+
+log = logging.getLogger("xkcd-bot.xkcd")
+
+# Telegram's limits for sendPhoto.
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+MAX_PHOTO_DIMENSION_SUM = 10_000  # width + height
+MAX_PHOTO_RATIO = 20  # longer side / shorter side
+
+
+@dataclass
+class Image:
+    kind: str  # "photo" or "animation"
+    filename: str
+    data: bytes
+
+
+@dataclass
+class Comic:
+    num: int
+    title: str
+    alt: str
+    image: Image | None  # None => post "see main site" instead
+
+    @property
+    def page_url(self):
+        return f"https://xkcd.com/{self.num}/"
+
+    @property
+    def explain_url(self):
+        return f"https://www.explainxkcd.com/wiki/index.php/{self.num}"
+
+
+# ----------------------------------------------------------------- fetching ----
+
+
+class XkcdClient:
+    def __init__(self, main_site_only=()):
+        self.main_site_only = set(main_site_only)
+        self.http = httpx.AsyncClient(
+            headers={"User-Agent": "xkcd-telegram-bot (personal use)"},
+            timeout=60,
+            follow_redirects=True,
+        )
+
+    async def close(self):
+        await self.http.aclose()
+
+    async def _fetch_json(self, num):
+        url = "https://xkcd.com/info.0.json" if num is None else f"https://xkcd.com/{num}/info.0.json"
+        r = await self.http.get(url)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.json()
+
+    async def latest_num(self):
+        return (await self._fetch_json(None))["num"]
+
+    async def get_comic(self, num=None):
+        """Fetch a comic (latest if num is None). Returns None if it doesn't exist
+        (e.g. #404). Network errors propagate."""
+        data = await self._fetch_json(num)
+        if data is None:
+            return None
+        image = await self._prepare_image(data)
+        return Comic(
+            num=data["num"],
+            title=data["title"],
+            alt=data.get("alt", ""),
+            image=image,
+        )
+
+    async def _prepare_image(self, data):
+        """Download and vet the image. None => use "see main site" instead."""
+        num = data["num"]
+        img_url = data.get("img", "")
+        ext = img_url.rsplit(".", 1)[-1].lower()
+
+        if num in self.main_site_only:
+            return None
+        # Interactive/special comics tend to carry extra_parts or a non-image img.
+        if "extra_parts" in data or ext not in {"png", "jpg", "jpeg", "gif"}:
+            return None
+
+        r = await self.http.get(img_url)
+        r.raise_for_status()
+        # Pillow work is CPU-bound; keep it off the event loop.
+        return await asyncio.to_thread(_vet_image, num, r.content, ext)
+
+
+def _vet_image(num, raw, ext):
+    try:
+        im = PILImage.open(io.BytesIO(raw))
+        w, h = im.size
+    except Exception as e:  # undecodable, decompression bomb, ...
+        log.info("#%s: can't decode image (%s), using main site", num, e)
+        return None
+
+    if (
+        len(raw) > MAX_PHOTO_BYTES
+        or w + h > MAX_PHOTO_DIMENSION_SUM
+        or max(w, h) / max(1, min(w, h)) > MAX_PHOTO_RATIO
+    ):
+        log.info("#%s: image too big for Telegram (%sx%s, %s bytes)", num, w, h, len(raw))
+        return None
+
+    if im.format == "GIF" and getattr(im, "is_animated", False):
+        return Image("animation", "comic.gif", raw)
+
+    # Transparent images render with a black background in Telegram's dark
+    # theme, so flatten them onto white.
+    has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+    if has_alpha:
+        rgba = im.convert("RGBA")
+        bg = PILImage.new("RGBA", rgba.size, "white")
+        bg.alpha_composite(rgba)
+        out = io.BytesIO()
+        bg.convert("RGB").save(out, "PNG")
+        raw = out.getvalue()
+        if len(raw) > MAX_PHOTO_BYTES:
+            return None
+        return Image("photo", "comic.png", raw)
+
+    return Image("photo", f"comic.{ext}", raw)
+
+
+# ----------------------------------------------------------------- sending ----
+
+
+def _seconds(retry_after):
+    return retry_after.total_seconds() if hasattr(retry_after, "total_seconds") else retry_after
+
+
+async def with_retry(fn, *args, **kwargs):
+    """Call a Telegram send method, riding out rate limits and network blips.
+    Permanent errors (Forbidden, BadRequest, ...) propagate immediately."""
+    for attempt in range(5):
+        try:
+            return await fn(*args, **kwargs)
+        except RetryAfter as e:
+            wait = _seconds(e.retry_after) + 1
+            log.warning("rate limited, waiting %ss", wait)
+            await asyncio.sleep(wait)
+        except BadRequest:
+            raise  # a NetworkError subclass, but retrying won't help
+        except NetworkError as e:
+            if attempt == 4:
+                raise
+            log.warning("network error (%s), retrying", e)
+            await asyncio.sleep(2**attempt)
+    raise RuntimeError("gave up after repeated rate limiting")
+
+
+async def send_comic(bot, chat_id, comic):
+    """Send one comic as four messages: title, image, alt text, explainxkcd."""
+    title = html.escape(f"#{comic.num}: {comic.title}")
+    await with_retry(bot.send_message, chat_id, f'<a href="{comic.page_url}">{title}</a>')
+
+    sent_image = False
+    if comic.image:
+        img = comic.image
+        send = bot.send_animation if img.kind == "animation" else bot.send_photo
+        kwarg = "animation" if img.kind == "animation" else "photo"
+        try:
+            await with_retry(
+                send,
+                chat_id,
+                **{kwarg: InputFile(img.data, filename=img.filename)},
+                read_timeout=60,
+                write_timeout=60,
+            )
+            sent_image = True
+        except BadRequest as e:
+            # Telegram rejected the image (odd dimensions etc.): degrade gracefully.
+            log.warning("#%s: Telegram rejected image (%s), using main site", comic.num, e)
+    if not sent_image:
+        await with_retry(bot.send_message, chat_id, f'<a href="{comic.page_url}">See main site</a>')
+
+    await with_retry(bot.send_message, chat_id, f"<tg-spoiler>{html.escape(comic.alt)}</tg-spoiler>")
+    await with_retry(bot.send_message, chat_id, f'<a href="{comic.explain_url}">explain xkcd</a>')

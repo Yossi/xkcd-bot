@@ -1,0 +1,21 @@
+services:
+  xkcd-bot:
+    # Built and pushed by GitHub Actions on every push to main.
+    # Must be all lowercase: ghcr.io/<github-user>/<repo>:latest
+    image: ghcr.io/YOUR_GITHUB_USER/xkcd-bot:latest
+    pull_policy: always
+    container_name: xkcd-bot
+    restart: unless-stopped
+    environment:
+      # Real values live OUTSIDE git: in Dockhand's env var settings for this
+      # stack (or a local .env file next to this one). See .env.example.
+      BOT_TOKEN: ${BOT_TOKEN}
+      ADMIN_CHAT_ID: ${ADMIN_CHAT_ID}
+      # Optional:
+      # CHECK_INTERVAL_SECONDS: "1800"
+      # ALERT_AFTER_FAILURES: "3"
+      # INITIAL_BACKFILL: "1"          # first run only: send the admin the latest N comics
+      # MAIN_SITE_ONLY: "1110,1608"    # always post "see main site" for these numbers
+    volumes:
+      # Persists users + delivery progress. Must be writable by uid 568.
+      - /mnt/tank/apps/xkcd-bot:/data
