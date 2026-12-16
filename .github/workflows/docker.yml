@@ -1,0 +1,66 @@
+name: test-and-publish
+
+on:
+  push:
+    branches: [main]
+  pull_request:        # e.g. Dependabot PRs: test + build only, never publish
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+# A newer push supersedes an older run on the same branch/PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # GHCR image names must be lowercase.
+      - name: Compute image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Build the exact image we'd ship (same Python, same pinned deps)...
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: xkcd-bot:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # ...and run the simulated end-to-end test inside it.
+      - name: Test image
+        run: |
+          docker run --rm \
+            -e PYTHONPATH=/app \
+            -v "$PWD/tests:/tests:ro" \
+            xkcd-bot:test python /tests/test_sim.py
+
+      # Publishing only happens on pushes to main, after the test passed.
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish image
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
+          cache-from: type=gha
