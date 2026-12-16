@@ -188,6 +188,12 @@ async def main():
     n0 = len(calls); await feed(msg_update(1, "/users", name="Yossi", username="y"))
     check("Bob" in sent_to(1, n0)[0][1]["text"], "/users lists Bob")
     n0 = len(calls); await feed(msg_update(1, "/status")); check("Latest comic seen: 3008" in sent_to(1, n0)[0][1]["text"], "/status")
+    check("(just now)" in sent_to(1, n0)[0][1]["text"], "/status shows how long ago the last check was")
+    from datetime import datetime, timedelta, timezone
+    for delta, expect in [(timedelta(minutes=1), "1 minute ago"), (timedelta(minutes=12), "12 minutes ago"),
+                          (timedelta(hours=1, minutes=5), "1 hour ago"), (timedelta(hours=5), "5 hours ago"),
+                          (timedelta(days=3), "3 days ago")]:
+        check(B.ago(datetime.now(timezone.utc) - delta) == expect, f"ago() -> {expect}")
     # remove via /users button
     await feed(cb_update(1, "ur:42")); check(B.store.users[42]["status"] == "rejected", "admin removes user via /users")
     state["latest"] = 3009; n0 = len(calls); await B.check_job(ctx)

@@ -97,6 +97,20 @@ def user_label(uid, rec):
     return f'<a href="tg://user?id={uid}">{name}</a>{handle}'
 
 
+def ago(dt):
+    """'just now', '5 minutes ago', '3 hours ago', '2 days ago'."""
+    secs = int((datetime.now(timezone.utc) - dt).total_seconds())
+    if secs < 60:
+        return "just now"
+    mins = secs // 60
+    if mins < 60:
+        return f"{mins} minute{'s' if mins != 1 else ''} ago"
+    hours = mins // 60
+    if hours < 48:
+        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    return f"{hours // 24} days ago"
+
+
 def touch_heartbeat():
     try:
         pathlib.Path(HEARTBEAT_FILE).touch()
@@ -372,7 +386,7 @@ async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"{sum(1 for r in recs if r['status'] == REJECTED)} rejected",
     ]
     if health.last_ok:
-        lines.append(f"Last successful check: {health.last_ok:%Y-%m-%d %H:%M} UTC")
+        lines.append(f"Last successful check: {health.last_ok:%Y-%m-%d %H:%M} UTC ({ago(health.last_ok)})")
     else:
         lines.append("No successful check yet since startup")
     if health.consecutive_failures:
