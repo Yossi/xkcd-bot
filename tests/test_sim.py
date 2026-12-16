@@ -5,7 +5,8 @@ and a mocked xkcd, no network needed. Run from anywhere:
 
 CI runs this inside the freshly built Docker image before publishing it.
 """
-import asyncio, io, json, os, sys, tempfile, types
+import asyncio, io, json, os, random, sys, tempfile, types
+from typing import Any
 from PIL import Image as PILImage
 import httpx
 
@@ -16,20 +17,21 @@ os.environ.update(BOT_TOKEN="123:SECRETTOKEN", ADMIN_CHAT_ID="1",
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from telegram import Update
-from telegram.request import HTTPXRequest
+from telegram.request import HTTPXRequest, RequestData
 import bot as B
+from store import Store
 
 # ---------------- fake Telegram ----------------
-calls = []          # (method, params)
-blocked = set()     # chat ids that "blocked the bot"
+calls: list[tuple[str, dict[str, Any]]] = []  # (method, params)
+blocked: set[int] = set()  # chat ids that "blocked the bot"
 msg_id = [100]
 
-async def fake_do_request(self, url, method, request_data=None, **kw):
+async def fake_do_request(self: HTTPXRequest, url: str, method: str, request_data: RequestData | None = None, **kw: Any) -> tuple[int, bytes]:
     name = url.rsplit("/", 1)[-1]
-    params = dict(request_data.parameters) if request_data else {}
+    params: dict[str, Any] = dict(request_data.parameters) if request_data else {}
     calls.append((name, params))
     if name == "getMe":
-        res = {"id": 999, "is_bot": True, "first_name": "T", "username": "xkcd_test_bot"}
+        res: Any = {"id": 999, "is_bot": True, "first_name": "T", "username": "xkcd_test_bot"}
     elif name in ("sendMessage", "sendPhoto", "sendAnimation", "editMessageText"):
         chat = params.get("chat_id", 1)
         if name == "sendMessage" and int(chat) in blocked:
@@ -40,13 +42,13 @@ async def fake_do_request(self, url, method, request_data=None, **kw):
     else:
         res = True
     return 200, json.dumps({"ok": True, "result": res}).encode()
-HTTPXRequest.do_request = fake_do_request
+HTTPXRequest.do_request = fake_do_request  # type: ignore[assignment]
 
 # ---------------- fake xkcd ----------------
-state = {"latest": 3000, "down": False, "special": set()}
-def png(size, mode="RGB", color="white"):
+state: dict[str, Any] = {"latest": 3000, "down": False, "special": set()}
+def png(size: tuple[int, int], mode: str = "RGB", color: Any = "white") -> bytes:
     b = io.BytesIO(); PILImage.new(mode, size, color).save(b, "PNG"); return b.getvalue()
-def handler(request: httpx.Request):
+def handler(request: httpx.Request) -> httpx.Response:
     if state["down"]: return httpx.Response(500)
     p = request.url.path
     if request.url.host == "imgs.xkcd.com":
@@ -62,35 +64,39 @@ def handler(request: httpx.Request):
     return httpx.Response(200, json=d)
 
 # ---------------- helpers ----------------
-def msg_update(uid, text, name="Bob", username="bob", uid_update=[0]):
+def msg_update(uid: int, text: str, name: str = "Bob", username: str | None = "bob", uid_update: list[int] = [0]) -> dict[str, Any]:
     uid_update[0] += 1
     ents = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}] if text.startswith("/") else []
     return {"update_id": uid_update[0], "message": {"message_id": uid_update[0], "date": 1700000000,
         "chat": {"id": uid, "type": "private", "first_name": name},
         "from": {"id": uid, "is_bot": False, "first_name": name, "username": username},
         "text": text, "entities": ents}}
-def cb_update(uid, data, uid_update=[1000]):
+def cb_update(uid: int, data: str, uid_update: list[int] = [1000]) -> dict[str, Any]:
     uid_update[0] += 1
     return {"update_id": uid_update[0], "callback_query": {"id": f"cb{uid_update[0]}", "chat_instance": "x",
         "from": {"id": uid, "is_bot": False, "first_name": "A"}, "data": data,
         "message": {"message_id": 5, "date": 1700000000, "chat": {"id": uid, "type": "private"}, "text": "x"}}}
 
 ok_count = 0
-def check(cond, label):
+def check(cond: bool, label: str) -> None:
     global ok_count
     print(("PASS " if cond else "FAIL ") + label)
     if not cond: sys.exit(1)
     ok_count += 1
 
-def sent_to(chat, since=0, methods=("sendMessage","sendPhoto","sendAnimation")):
+def sent_to(chat: int, since: int = 0, methods: tuple[str, ...] = ("sendMessage", "sendPhoto", "sendAnimation")) -> list[tuple[str, dict[str, Any]]]:
     return [(n, p) for n, p in calls[since:] if n in methods and int(p.get("chat_id", 0)) == chat]
 
-async def main():
+async def main() -> None:
     app = B.build_app()  # no state file: a fresh install
     B.xk.http = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
-    await app.initialize(); await app.post_init(app)
-    ctx = types.SimpleNamespace(bot=app.bot)
-    feed = lambda d: app.process_update(Update.de_json(d, app.bot))
+    await app.initialize()
+    assert app.post_init is not None
+    await app.post_init(app)
+    ctx: Any = types.SimpleNamespace(bot=app.bot)  # stands in for a CallbackContext
+    async def feed(d: dict[str, Any]) -> None:
+        await app.process_update(Update.de_json(d, app.bot))
+
 
     n0 = len(calls); await B.check_job(ctx)
     check(len(sent_to(1, n0)) == 0 and B.store.users[1]["last_sent"] == 3000, "fresh install: admin seeded at the latest comic, nothing sent")
@@ -172,8 +178,8 @@ async def main():
     check(s[1][1]["text"] == "This comic not found.", "#404: 'This comic not found.' instead of an image")
     check(s[2][1]["text"] == "<tg-spoiler>This message intentionally left blank.</tg-spoiler>", "#404: blank-message alt text")
     n0 = len(calls); await feed(msg_update(42, "/random")); check(len(sent_to(42, n0)) == 3, "/random")
-    picks = iter([404, 404, 77]); real_randint = B.random.randint; B.random.randint = lambda a, b: next(picks)
-    n0 = len(calls); await feed(msg_update(42, "/random")); B.random.randint = real_randint
+    picks = iter([404, 404, 77]); real_randint = random.randint; random.randint = lambda a, b: next(picks)
+    n0 = len(calls); await feed(msg_update(42, "/random")); random.randint = real_randint
     check("#77" in sent_to(42, n0)[0][1]["text"] and len(sent_to(42, n0)) == 3, "/random never picks #404 (re-rolls)")
     n0 = len(calls); await feed(msg_update(42, "/latest")); check("#3008" in sent_to(42, n0)[0][1]["text"], "/latest")
 
@@ -241,7 +247,7 @@ async def main():
     check(B.health.consecutive_failures == 0, "failure counter reset")
 
     # --- persistence
-    s2 = B.Store(os.environ["STATE_FILE"])
+    s2 = Store(os.environ["STATE_FILE"])
     check(s2.users[1]["last_sent"] == 3010 and s2.users[42]["status"] == "approved", "state persisted to disk")
     await app.shutdown()
     print(f"\nALL {ok_count} CHECKS PASSED")

@@ -17,14 +17,18 @@ import pathlib
 import random
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from typing import Any
 
 from telegram import (
+    Bot,
     BotCommand,
     BotCommandScopeChat,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
+    Message,
     Update,
 )
 from telegram.constants import ParseMode
@@ -39,8 +43,8 @@ from telegram.ext import (
     TypeHandler,
 )
 
-from store import APPROVED, PENDING, REJECTED, Store, deliverable
-from xkcd import NOT_FOUND_NUM, XkcdClient, send_comic, with_retry
+from store import APPROVED, PENDING, REJECTED, Store, UserRecord, deliverable
+from xkcd import NOT_FOUND_NUM, Comic, XkcdClient, send_comic, with_retry
 
 # ---------------------------------------------------------------- CONFIG ----
 
@@ -65,16 +69,19 @@ MAX_PENDING = 20
 
 log = logging.getLogger("xkcd-bot")
 
-store: Store = None  # set in build_app()
-xk: XkcdClient = None
+# Both are created in build_app().
+store: Store
+xk: XkcdClient
+
+App = Application[Any, Any, Any, Any, Any, Any]
 
 
 class Health:
-    consecutive_failures = 0
-    alerted = False
-    last_error = None
-    last_ok = None  # datetime of last fully successful check
-    last_error_alert = 0.0  # monotonic time of last error-handler alert
+    consecutive_failures: int = 0
+    alerted: bool = False
+    last_error: str | None = None
+    last_ok: datetime | None = None  # last fully successful check
+    last_error_alert: float = 0.0  # monotonic time of last error-handler alert
 
 
 health = Health()
@@ -83,21 +90,21 @@ health = Health()
 # ----------------------------------------------------------------- helpers ----
 
 
-def esc(s):
+def esc(s: str | None) -> str:
     return html.escape(s or "")
 
 
-def redact(text):
+def redact(text: str) -> str:
     return text.replace(BOT_TOKEN, "***") if BOT_TOKEN else text
 
 
-def user_label(uid, rec):
+def user_label(uid: int, rec: UserRecord) -> str:
     name = esc(rec.get("name") or str(uid))
     handle = f" (@{esc(rec['username'])})" if rec.get("username") else ""
     return f'<a href="tg://user?id={uid}">{name}</a>{handle}'
 
 
-def ago(dt):
+def ago(dt: datetime) -> str:
     """'just now', '5 minutes ago', '3 hours ago', '2 days ago'."""
     secs = int((datetime.now(timezone.utc) - dt).total_seconds())
     if secs < 60:
@@ -111,14 +118,28 @@ def ago(dt):
     return f"{hours // 24} days ago"
 
 
-def touch_heartbeat():
+def msg_of(update: Update) -> Message:
+    """The message to reply to. The access gate guarantees there is one."""
+    message = update.effective_message
+    assert message is not None
+    return message
+
+
+def uid_of(update: Update) -> int:
+    """The sender's user id. The access gate guarantees there is a user."""
+    user = update.effective_user
+    assert user is not None
+    return user.id
+
+
+def touch_heartbeat() -> None:
     try:
         pathlib.Path(HEARTBEAT_FILE).touch()
     except OSError:
         log.warning("couldn't touch heartbeat file %s", HEARTBEAT_FILE)
 
 
-async def notify_admin(bot, text, **kwargs):
+async def notify_admin(bot: Bot, text: str, **kwargs: Any) -> None:
     try:
         await with_retry(bot.send_message, ADMIN_ID, text, **kwargs)
     except Exception:
@@ -128,7 +149,7 @@ async def notify_admin(bot, text, **kwargs):
 # -------------------------------------------------------------- access gate ----
 
 
-async def gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+async def gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Runs before every other handler. Lets the admin and approved users
     through; everyone else is stopped here (and, if new, reported to the admin)."""
     chat, user = update.effective_chat, update.effective_user
@@ -163,7 +184,7 @@ async def gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     rec = store.add_pending(uid, user.full_name, user.username)
     first_text = (update.message.text or "") if update.message else ""
     try:
-        await update.effective_message.reply_text(
+        await msg_of(update).reply_text(
             "Hi! This is a private bot. I've asked its owner whether you can join. "
             "You'll get a message here if you're approved."
         )
@@ -183,7 +204,7 @@ async def gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     raise ApplicationHandlerStop
 
 
-async def set_status(bot, uid, status):
+async def set_status(bot: Bot, uid: int, status: str) -> None:
     rec = store.users[uid]
     newly_approved = status == APPROVED and rec["status"] != APPROVED
     rec["status"] = status
@@ -206,7 +227,7 @@ async def set_status(bot, uid, status):
             log.exception("couldn't welcome user %s", uid)
 
 
-def render_users():
+def render_users() -> tuple[str, InlineKeyboardMarkup | None]:
     lines = ["<b>Users</b>", "You (admin)"]
     rows = []
     for uid, rec in store.users.items():
@@ -221,7 +242,7 @@ def render_users():
                 desc += ", blocked the bot"
         else:
             desc = "waiting for approval" if status == PENDING else "rejected"
-        lines.append(f"• {user_label(uid, rec)} — {desc}")
+        lines.append(f"• {user_label(uid, rec)} - {desc}")
         short = (rec.get("name") or str(uid))[:20]
         if status == APPROVED:
             rows.append([InlineKeyboardButton(f"🚫 Remove {short}", callback_data=f"ur:{uid}")])
@@ -232,8 +253,9 @@ def render_users():
     return "\n".join(lines), InlineKeyboardMarkup(rows) if rows else None
 
 
-async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
+    assert q is not None and q.data is not None
     if q.from_user.id != ADMIN_ID:
         await q.answer()
         return
@@ -261,44 +283,48 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 # ---------------------------------------------------------------- commands ----
 
 HELP_TEXT = (
-    "/latest – the newest comic\n"
-    "/random – a random comic\n"
-    "/xkcd 927 – a specific comic\n"
-    "/prev, /next – step back/forward from the last comic you saw\n"
-    "/pause – stop new-comic notifications\n"
-    "/resume – turn them back on"
+    "/latest - the newest comic\n"
+    "/random - a random comic\n"
+    "/xkcd 927 - a specific comic\n"
+    "/prev, /next - step back/forward from the last comic you saw\n"
+    "/pause - stop new-comic notifications\n"
+    "/resume - turn them back on"
 )
-ADMIN_HELP_TEXT = "\n/users – manage who has access\n/status – bot health"
+ADMIN_HELP_TEXT = "\n/users - manage who has access\n/status - bot health"
 
 
-async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    text = HELP_TEXT + (ADMIN_HELP_TEXT if update.effective_user.id == ADMIN_ID else "")
-    await update.effective_message.reply_text(text)
+async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    text = HELP_TEXT + (ADMIN_HELP_TEXT if uid_of(update) == ADMIN_ID else "")
+    await msg_of(update).reply_text(text)
 
 
-async def deliver(update, ctx, getter):
+async def deliver(
+    update: Update,
+    ctx: ContextTypes.DEFAULT_TYPE,
+    getter: Callable[[], Awaitable[Comic | None]],
+) -> None:
     """Fetch a comic with `getter` and send it to whoever asked."""
     try:
         comic = await getter()
         if comic is None:
-            await update.effective_message.reply_text("That comic doesn't exist.")
+            await msg_of(update).reply_text("That comic doesn't exist.")
             return
-        await send_comic(ctx.bot, update.effective_chat.id, comic)
-        rec = store.users.get(update.effective_user.id)
+        await send_comic(ctx.bot, msg_of(update).chat_id, comic)
+        rec = store.users.get(uid_of(update))
         if rec is not None:
             rec["cursor"] = comic.num  # for /prev and /next
             store.save()
     except Exception:
         log.exception("on-demand comic failed")
-        await update.effective_message.reply_text("Couldn't fetch that right now, try again in a bit.")
+        await msg_of(update).reply_text("Couldn't fetch that right now, try again in a bit.")
 
 
-async def cmd_latest(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+async def cmd_latest(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await deliver(update, ctx, lambda: xk.get_comic(None))
 
 
-async def cmd_random(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    async def pick():
+async def cmd_random(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    async def pick() -> Comic | None:
         latest = await xk.latest_num()
         while True:
             num = random.randint(1, latest)
@@ -308,18 +334,18 @@ async def cmd_random(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await deliver(update, ctx, pick)
 
 
-async def cmd_xkcd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+async def cmd_xkcd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     arg = (ctx.args[0] if ctx.args else "").lstrip("#")
     if not arg.isdigit() or int(arg) < 1:
-        await update.effective_message.reply_text("Usage: /xkcd 927")
+        await msg_of(update).reply_text("Usage: /xkcd 927")
         return
     await deliver(update, ctx, lambda: xk.get_comic(int(arg)))
 
 
-async def step(update, ctx, direction):
+async def step(update: Update, ctx: ContextTypes.DEFAULT_TYPE, direction: int) -> None:
     """/prev and /next: move relative to the last comic this user saw."""
-    msg = update.effective_message
-    rec = store.users[update.effective_user.id]
+    msg = msg_of(update)
+    rec = store.users[uid_of(update)]
     try:
         latest = await xk.latest_num()
     except Exception:
@@ -335,44 +361,44 @@ async def step(update, ctx, direction):
         await deliver(update, ctx, lambda: xk.get_comic(num))
 
 
-async def cmd_next(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+async def cmd_next(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await step(update, ctx, +1)
 
 
-async def cmd_prev(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+async def cmd_prev(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await step(update, ctx, -1)
 
 
-async def cmd_pause(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    rec = store.users[update.effective_user.id]
+async def cmd_pause(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    rec = store.users[uid_of(update)]
     rec["paused"] = True
     store.save()
-    await update.effective_message.reply_text("⏸ Paused. Send /resume to get new comics again.")
+    await msg_of(update).reply_text("⏸ Paused. Send /resume to get new comics again.")
 
 
-async def cmd_resume(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    rec = store.users[update.effective_user.id]
+async def cmd_resume(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    rec = store.users[uid_of(update)]
     rec["paused"] = False
     if store.latest_seen is not None:
         rec["last_sent"] = store.latest_seen  # skip whatever came out while paused
     store.save()
-    await update.effective_message.reply_text(
+    await msg_of(update).reply_text(
         "▶️ Resumed. You'll get the next new comic when it's published. "
         "(Anything released while paused is skipped; use /xkcd N to catch up.)"
     )
 
 
-async def cmd_users(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
-        await update.effective_message.reply_text("Admin only.")
+async def cmd_users(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    if uid_of(update) != ADMIN_ID:
+        await msg_of(update).reply_text("Admin only.")
         return
     text, kb = render_users()
-    await update.effective_message.reply_text(text, reply_markup=kb)
+    await msg_of(update).reply_text(text, reply_markup=kb)
 
 
-async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != ADMIN_ID:
-        await update.effective_message.reply_text("Admin only.")
+async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    if uid_of(update) != ADMIN_ID:
+        await msg_of(update).reply_text("Admin only.")
         return
     recs = list(store.users.values())
     approved = [r for r in recs if r["status"] == APPROVED]
@@ -390,13 +416,13 @@ async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if health.consecutive_failures:
         lines.append(f"⚠️ {health.consecutive_failures} failed check(s) in a row")
         lines.append(f"Last error: <code>{esc(redact(str(health.last_error))[:300])}</code>")
-    await update.effective_message.reply_text("\n".join(lines))
+    await msg_of(update).reply_text("\n".join(lines))
 
 
 # ------------------------------------------------------- scheduled checking ----
 
 
-async def run_check(bot):
+async def run_check(bot: Bot) -> list[str]:
     """One pass: deliver any comics each user hasn't received. Returns a list of
     error strings (empty = fully successful)."""
     try:
@@ -408,24 +434,27 @@ async def run_check(bot):
     store.latest_seen = latest
     store.save()
 
-    errors = []
-    cache = {}  # comic number -> Comic | None, shared across users this cycle
+    errors: list[str] = []
+    cache: dict[int, Comic | None] = {}  # shared across users this cycle
     for uid, rec in list(store.users.items()):
         if not deliverable(rec):
             continue
-        if rec.get("last_sent") is None:  # first run for this user
+        last = rec["last_sent"]
+        if last is None:  # first run for this user
             backlog = INITIAL_BACKFILL if uid == ADMIN_ID else 0
-            rec["last_sent"] = max(0, latest - backlog)
+            last = max(0, latest - backlog)
+            rec["last_sent"] = last
             store.save()
-            log.info("seeded user %s at #%s", uid, rec["last_sent"])
+            log.info("seeded user %s at #%s", uid, last)
         try:
-            for num in range(rec["last_sent"] + 1, latest + 1):
+            for num in range(last + 1, latest + 1):
                 if not deliverable(rec):  # paused/removed mid-delivery
                     break
                 if num not in cache:
                     cache[num] = await xk.get_comic(num)  # None => no such comic
-                if cache[num] is not None:
-                    await send_comic(bot, uid, cache[num])
+                comic = cache[num]
+                if comic is not None:
+                    await send_comic(bot, uid, comic)
                     rec["cursor"] = num
                     log.info("sent #%s to %s", num, uid)
                 rec["last_sent"] = num
@@ -444,7 +473,7 @@ async def run_check(bot):
     return errors
 
 
-async def check_job(ctx: ContextTypes.DEFAULT_TYPE):
+async def check_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         errors = await run_check(ctx.bot)
     except Exception as e:  # shouldn't happen, but never let the job die silently
@@ -472,7 +501,7 @@ async def check_job(ctx: ContextTypes.DEFAULT_TYPE):
     touch_heartbeat()
 
 
-async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
+async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     err = ctx.error
     if isinstance(err, Conflict):
         log.error("Another instance is polling with this bot token! Stop the other one.")
@@ -493,7 +522,7 @@ async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
 # ------------------------------------------------------------------- setup ----
 
 
-async def post_init(app: Application):
+async def post_init(app: App) -> None:
     store.ensure_admin(ADMIN_ID)
     common = [
         BotCommand("latest", "The newest comic"),
@@ -517,11 +546,11 @@ async def post_init(app: Application):
     log.info("started as @%s, admin %s, checking every %ss", app.bot.username, ADMIN_ID, CHECK_INTERVAL)
 
 
-async def post_shutdown(app: Application):
+async def post_shutdown(app: App) -> None:
     await xk.close()
 
 
-def build_app():
+def build_app() -> App:
     global store, xk
     store = Store(STATE_FILE)
     xk = XkcdClient(MAIN_SITE_ONLY)
@@ -554,11 +583,13 @@ def build_app():
     app.add_handler(CallbackQueryHandler(on_button, pattern=r"^(a|r|ua|ur):\d+$"))
     app.add_error_handler(on_error)
 
-    app.job_queue.run_repeating(check_job, interval=CHECK_INTERVAL, first=5, name="check")
+    job_queue = app.job_queue
+    assert job_queue is not None, "needs python-telegram-bot[job-queue]"
+    job_queue.run_repeating(check_job, interval=CHECK_INTERVAL, first=5, name="check")
     return app
 
 
-def main():
+def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

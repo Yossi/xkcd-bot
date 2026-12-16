@@ -9,11 +9,14 @@ import asyncio
 import html
 import io
 import logging
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
 
 import httpx
 from PIL import Image as PILImage
-from telegram import InputFile
+from telegram import Bot, InputFile
 from telegram.error import BadRequest, NetworkError, RetryAfter
 
 log = logging.getLogger("xkcd-bot.xkcd")
@@ -40,11 +43,11 @@ class Comic:
     fallback_text: str | None = None  # HTML-safe text to post in place of the image
 
     @property
-    def page_url(self):
+    def page_url(self) -> str:
         return f"https://xkcd.com/{self.num}/"
 
     @property
-    def explain_url(self):
+    def explain_url(self) -> str:
         return f"https://www.explainxkcd.com/wiki/index.php/{self.num}"
 
 
@@ -65,7 +68,7 @@ NOT_FOUND_COMIC = Comic(
 
 
 class XkcdClient:
-    def __init__(self, main_site_only=()):
+    def __init__(self, main_site_only: Iterable[int] = ()) -> None:
         self.main_site_only = set(main_site_only)
         self.http = httpx.AsyncClient(
             headers={"User-Agent": "xkcd-telegram-bot (personal use)"},
@@ -73,21 +76,25 @@ class XkcdClient:
             follow_redirects=True,
         )
 
-    async def close(self):
+    async def close(self) -> None:
         await self.http.aclose()
 
-    async def _fetch_json(self, num):
+    async def _fetch_json(self, num: int | None) -> dict[str, Any] | None:
         url = "https://xkcd.com/info.0.json" if num is None else f"https://xkcd.com/{num}/info.0.json"
         r = await self.http.get(url)
         if r.status_code == 404:
             return None
         r.raise_for_status()
-        return r.json()
+        data: dict[str, Any] = r.json()
+        return data
 
-    async def latest_num(self):
-        return (await self._fetch_json(None))["num"]
+    async def latest_num(self) -> int:
+        data = await self._fetch_json(None)
+        if data is None:
+            raise RuntimeError("xkcd returned 404 for the latest comic")
+        return int(data["num"])
 
-    async def get_comic(self, num=None):
+    async def get_comic(self, num: int | None = None) -> Comic | None:
         """Fetch a comic (latest if num is None). Returns None if it doesn't exist
         (e.g. a number past the latest). Network errors propagate. #404 is
         synthesized, see NOT_FOUND_COMIC."""
@@ -104,7 +111,7 @@ class XkcdClient:
             image=image,
         )
 
-    async def _prepare_image(self, data):
+    async def _prepare_image(self, data: dict[str, Any]) -> Image | None:
         """Download and vet the image. None => use "see main site" instead."""
         num = data["num"]
         img_url = data.get("img", "")
@@ -122,7 +129,7 @@ class XkcdClient:
         return await asyncio.to_thread(_vet_image, num, r.content, ext)
 
 
-def _vet_image(num, raw, ext):
+def _vet_image(num: int, raw: bytes, ext: str) -> Image | None:
     try:
         im = PILImage.open(io.BytesIO(raw))
         w, h = im.size
@@ -161,11 +168,11 @@ def _vet_image(num, raw, ext):
 # ----------------------------------------------------------------- sending ----
 
 
-def _seconds(retry_after):
-    return retry_after.total_seconds() if hasattr(retry_after, "total_seconds") else retry_after
+def _seconds(retry_after: float | timedelta) -> float:
+    return retry_after.total_seconds() if isinstance(retry_after, timedelta) else retry_after
 
 
-async def with_retry(fn, *args, **kwargs):
+async def with_retry[T](fn: Callable[..., Awaitable[T]], *args: Any, **kwargs: Any) -> T:
     """Call a Telegram send method, riding out rate limits and network blips.
     Permanent errors (Forbidden, BadRequest, ...) propagate immediately."""
     for attempt in range(5):
@@ -185,7 +192,7 @@ async def with_retry(fn, *args, **kwargs):
     raise RuntimeError("gave up after repeated rate limiting")
 
 
-async def send_comic(bot, chat_id, comic):
+async def send_comic(bot: Bot, chat_id: int, comic: Comic) -> None:
     """Send one comic as three messages: title (with the explainxkcd link on a
     second line), image, alt text."""
     title = html.escape(f"#{comic.num}: {comic.title}")
@@ -195,16 +202,12 @@ async def send_comic(bot, chat_id, comic):
     sent_image = False
     if comic.image:
         img = comic.image
-        send = bot.send_animation if img.kind == "animation" else bot.send_photo
-        kwarg = "animation" if img.kind == "animation" else "photo"
+        file = InputFile(img.data, filename=img.filename)
         try:
-            await with_retry(
-                send,
-                chat_id,
-                **{kwarg: InputFile(img.data, filename=img.filename)},
-                read_timeout=60,
-                write_timeout=60,
-            )
+            if img.kind == "animation":
+                await with_retry(bot.send_animation, chat_id, animation=file, read_timeout=60, write_timeout=60)
+            else:
+                await with_retry(bot.send_photo, chat_id, photo=file, read_timeout=60, write_timeout=60)
             sent_image = True
         except BadRequest as e:
             # Telegram rejected the image (odd dimensions etc.): degrade gracefully.
