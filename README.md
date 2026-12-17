@@ -147,7 +147,7 @@ State is stored in `STATE_FILE` as JSON. It includes:
 - Approved, pending, and rejected users
 - Per-user pause, active, and delivery status
 - The last comic sent to each user
-- The last comic each user saw, which `/prev` and `/next` move from
+- The last comic each user saw, which `/prev` and `/next` move from. A newly pushed comic moves it only for users who are up to date; someone browsing older comics keeps their place
 
 The state file is updated atomically through a temporary file.
 

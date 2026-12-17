@@ -454,8 +454,12 @@ async def run_check(bot: Bot) -> list[str]:
                     cache[num] = await xk.get_comic(num)  # None => no such comic
                 comic = cache[num]
                 if comic is not None:
+                    # A pushed comic moves the /prev and /next position only if the
+                    # user is up to date. Someone browsing old comics keeps their place.
+                    at_head = rec.get("cursor") in (None, rec["last_sent"])
                     await send_comic(bot, uid, comic)
-                    rec["cursor"] = num
+                    if at_head:
+                        rec["cursor"] = num
                     log.info("sent #%s to %s", num, uid)
                 rec["last_sent"] = num
                 store.save()

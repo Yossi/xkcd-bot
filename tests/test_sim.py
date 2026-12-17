@@ -212,9 +212,19 @@ async def main() -> None:
                           (timedelta(hours=1, minutes=5), "1 hour ago"), (timedelta(hours=5), "5 hours ago"),
                           (timedelta(days=3), "3 days ago")]:
         check(B.ago(datetime.now(timezone.utc) - delta) == expect, f"ago() -> {expect}")
+    # --- a pushed comic must not take a browsing user's place away
+    state["latest"] = 3009; n0 = len(calls); await B.check_job(ctx)
+    check(len(sent_to(42, n0)) == 3, "browsing user still receives the pushed comic")
+    check(B.store.users[42].get("cursor") == 1, "push leaves a browsing user's /next position alone")
+    check(B.store.users[1].get("cursor") == 3009, "push moves the position of a user who is up to date")
+    n0 = len(calls); await feed(msg_update(42, "/next"))
+    check("\n#2\n" in sent_to(42, n0)[0][1]["text"], "browsing user's /next continues from where they were (#2)")
+    n0 = len(calls); await feed(msg_update(1, "/prev", name="Yossi", username="y"))
+    check("\n#3008\n" in sent_to(1, n0)[0][1]["text"], "up-to-date user's /prev goes to the comic before the pushed one")
+
     # remove via /users button
     await feed(cb_update(1, "ur:42")); check(B.store.users[42]["status"] == "rejected", "admin removes user via /users")
-    state["latest"] = 3009; n0 = len(calls); await B.check_job(ctx)
+    state["latest"] = 3010; n0 = len(calls); await B.check_job(ctx)
     check(len(sent_to(42, n0)) == 0, "removed user gets nothing")
     n0 = len(calls); await feed(msg_update(42, "/latest")); check(len(calls) == n0, "removed user silently ignored")
 
@@ -225,7 +235,7 @@ async def main() -> None:
 
     # --- blocked-bot handling
     await feed(cb_update(1, "ua:42"))
-    blocked.add(42); state["latest"] = 3010; n0 = len(calls); await B.check_job(ctx)
+    blocked.add(42); state["latest"] = 3011; n0 = len(calls); await B.check_job(ctx)
     check(B.store.users[42]["active"] is False, "403 -> user marked inactive")
     check(any("blocked the bot" in p.get("text", "") for n, p in sent_to(1, n0)), "admin told about the block")
     blocked.clear()
@@ -248,7 +258,7 @@ async def main() -> None:
 
     # --- persistence
     s2 = Store(os.environ["STATE_FILE"])
-    check(s2.users[1]["last_sent"] == 3010 and s2.users[42]["status"] == "approved", "state persisted to disk")
+    check(s2.users[1]["last_sent"] == 3011 and s2.users[42]["status"] == "approved", "state persisted to disk")
     await app.shutdown()
     print(f"\nALL {ok_count} CHECKS PASSED")
 
