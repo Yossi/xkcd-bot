@@ -3,7 +3,7 @@
 A private Telegram bot that periodically checks [xkcd](https://xkcd.com/) and sends newly published comics to approved users.
 Made almost entirely by AI. Including this README.
 
-The bot sends each comic as one message: the image (when available) with a caption containing the publication date, comic number and linked title together on the first line, followed by spoiler-wrapped alt text and an Explain xkcd link. Telegram displays an attached image above its caption. If an image cannot be sent, the message includes a link to the comic in the same position in the content. None of the links show a preview. It also supports on-demand comic lookup and navigation.
+The bot sends each comic as one message: the image (when available) with a caption containing the publication date, comic number and linked title together on the first line, followed by spoiler-wrapped alt text and an Explain xkcd link. Telegram displays an attached image above its caption. If that text is too long for a Telegram caption (1024 characters), the image is sent alone and followed by a second message with the text, so the most recent message in the chat always begins with the date, number and title (which is what the chat list previews). If an image cannot be sent, the message includes a 🚨 See main site 🚨 link to the comic in the image's place. None of the links show a preview. It also supports on-demand comic lookup and navigation.
 
 ## Features
 
@@ -35,7 +35,7 @@ Comic #404 doesn't exist on xkcd (that's the joke), so the bot makes one up: the
 
 | Command | Description |
 | --- | --- |
-| `/users` | Review users and approve or remove access |
+| `/users` | Review users and approve or remove access (paged, pending requests first) |
 | `/status` | Show delivery and bot health status |
 
 New users receive a waiting message. The admin receives an approval request with **Approve** and **Reject** buttons. Until a user is approved, and after they are rejected, their messages are ignored.

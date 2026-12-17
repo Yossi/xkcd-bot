@@ -1,5 +1,5 @@
 """Everything xkcd-specific: fetching comics, vetting images, and sending one
-comic to a Telegram chat as one message.
+comic to a Telegram chat as one or two messages.
 
 Link-preview suppression and HTML parse mode come from the Application's
 `Defaults` (see bot.py), so they apply to every message sent here.
@@ -9,6 +9,7 @@ import asyncio
 import html
 import io
 import logging
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -25,6 +26,11 @@ log = logging.getLogger("xkcd-bot.xkcd")
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_PHOTO_DIMENSION_SUM = 10_000  # width + height
 MAX_PHOTO_RATIO = 20  # longer side / shorter side
+# Telegram's cap on photo/animation captions, counted in UTF-16 code units
+# after formatting is parsed (so HTML tags don't count).
+CAPTION_LIMIT = 1024
+
+ALERT = "🚨"  # flags the "see main site" link so it stands out
 
 
 @dataclass
@@ -179,6 +185,12 @@ def _vet_image(num: int, raw: bytes, ext: str) -> Image | None:
 # ----------------------------------------------------------------- sending ----
 
 
+def _visible_len(html_text: str) -> int:
+    """Length as Telegram counts it: tags don't count, entities are decoded."""
+    plain = html.unescape(re.sub(r"<[^>]+>", "", html_text))
+    return len(plain.encode("utf-16-le")) // 2
+
+
 def _seconds(retry_after: float | timedelta) -> float:
     return retry_after.total_seconds() if isinstance(retry_after, timedelta) else retry_after
 
@@ -203,40 +215,39 @@ async def with_retry[T](fn: Callable[..., Awaitable[T]], *args: Any, **kwargs: A
     raise RuntimeError("gave up after repeated rate limiting")
 
 
+async def _send_image(bot: Bot, chat_id: int, img: Image, caption: str | None) -> None:
+    file = InputFile(img.data, filename=img.filename)
+    if img.kind == "animation":
+        await with_retry(bot.send_animation, chat_id, animation=file, caption=caption, read_timeout=60, write_timeout=60)
+    else:
+        await with_retry(bot.send_photo, chat_id, photo=file, caption=caption, read_timeout=60, write_timeout=60)
+
+
 async def send_comic(bot: Bot, chat_id: int, comic: Comic) -> None:
-    """Send one comic in one message, attaching its image when available."""
+    """Send one comic. The text always starts with the date, number and title,
+    because the last message sent is what the chat list previews.
+
+    - Image that fits: one message, the image with all the text as its caption.
+    - Image, but the text is too long for a caption: the image alone, followed
+      by a second message with all the text.
+    - No usable image: one text message with a link in the image's place.
+    """
     number_title = f'#{comic.num}: <a href="{comic.page_url}">{html.escape(comic.title)}</a>'
     header = f"{comic.published.isoformat()} {number_title}" if comic.published else number_title
     alt = f"<tg-spoiler>{html.escape(comic.alt)}</tg-spoiler>"
     explain = f'<a href="{comic.explain_url}">explain xkcd</a>'
+    text = f"{header}\n{alt}\n{explain}"
 
     if comic.image:
-        img = comic.image
-        file = InputFile(img.data, filename=img.filename)
-        caption = f"{header}\n{alt}\n{explain}"
-        if len(caption) <= 1024:
-            try:
-                if img.kind == "animation":
-                    await with_retry(
-                        bot.send_animation,
-                        chat_id,
-                        animation=file,
-                        caption=caption,
-                        read_timeout=60,
-                        write_timeout=60,
-                    )
-                else:
-                    await with_retry(
-                        bot.send_photo,
-                        chat_id,
-                        photo=file,
-                        caption=caption,
-                        read_timeout=60,
-                        write_timeout=60,
-                    )
-                return
-            except BadRequest as e:
-                log.warning("#%s: Telegram rejected image (%s), using main site", comic.num, e)
+        fits = _visible_len(text) <= CAPTION_LIMIT
+        try:
+            await _send_image(bot, chat_id, comic.image, text if fits else None)
+        except BadRequest as e:
+            log.warning("#%s: Telegram rejected image (%s), using main site", comic.num, e)
+        else:
+            if not fits:
+                await with_retry(bot.send_message, chat_id, text)
+            return
 
-    image_link = comic.fallback_text or f'<a href="{comic.page_url}">See main site</a>'
+    image_link = comic.fallback_text or f'{ALERT} <a href="{comic.page_url}">See main site</a> {ALERT}'
     await with_retry(bot.send_message, chat_id, f"{header}\n{image_link}\n{alt}\n{explain}")

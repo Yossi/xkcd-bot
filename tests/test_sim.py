@@ -60,6 +60,10 @@ def handler(request: httpx.Request) -> httpx.Response:
     else: n = int(p.strip("/").split("/")[0])
     if n == 404 or n > state["latest"]: return httpx.Response(404)
     d = {"num": n, "title": f"Title <{n}> & co", "alt": f"alt <b>{n}</b>", "img": f"https://imgs.xkcd.com/comics/c{n}.png"}
+    if n == 3003:
+        d["alt"] = "long alt text " * 130  # ~1800 chars: too long for a caption
+    if n == 3004:
+        d["alt"] = "x" * 900  # fits a caption, but only if HTML tags aren't counted
     if n != 2992:  # one comic without date info, to check the date line is optional
         d.update(year="2026", month="1", day="5")  # xkcd's dates are unpadded strings
     if n in state["special"]: d["extra_parts"] = {"x": 1}
@@ -90,11 +94,11 @@ def sent_to(chat: int, since: int = 0, methods: tuple[str, ...] = ("sendMessage"
     return [(n, p) for n, p in calls[since:] if n in methods and int(p.get("chat_id", 0)) == chat]
 
 def body(params: dict[str, Any]) -> str:
-    return params.get("text", params.get("caption", ""))
+    return str(params.get("text", params.get("caption", "")))
 
 async def main() -> None:
     nested_state = os.path.join(tmp, "missing", "state.json")
-    nested_store = B.Store(nested_state)
+    nested_store = Store(nested_state)
     nested_store.save()
     check(os.path.isfile(nested_state), "state persistence creates a missing parent directory")
 
@@ -161,9 +165,16 @@ async def main() -> None:
     for chat in (1, 42):
         s = sent_to(chat, n0)
         check([n for n, p in s] == ["sendMessage"] and "See main site" in body(s[0][1]) and "tg-spoiler" in body(s[0][1]), f"special comic -> one fallback message with alt text for {chat}")
+        check('🚨 <a href="https://xkcd.com/3001/">See main site</a> 🚨' in body(s[0][1]), f"'See main site' is flagged with alert emojis for {chat}")
     state["latest"] = 3005; n0 = len(calls)
     await B.check_job(ctx)
     check(len(sent_to(42, n0, ("sendPhoto",))) == 4, "4 normal comics sent as photos (3002-3005)")
+    s = sent_to(42, n0)
+    check([n for n, p in s] == ["sendPhoto", "sendPhoto", "sendMessage", "sendPhoto", "sendPhoto"], "text too long for a caption -> photo, then a follow-up text message (3003)")
+    check("caption" not in s[1][1], "...the photo carries no caption")
+    check(body(s[2][1]).startswith('2026-01-05 #3003: <a href="https://xkcd.com/3003/">'), "...the follow-up (the last message, so the chat-list preview) starts with date, number and title")
+    check("<tg-spoiler>" in body(s[2][1]) and "explain xkcd" in body(s[2][1]), "...and holds the alt text and explain link")
+    check("caption" in s[3][1], "text that fits a caption once HTML tags are discounted stays one captioned photo (3004)")
     state["latest"] = 3006; n0 = len(calls); await B.check_job(ctx)
     check("See main site" in body(sent_to(1, n0)[0][1]), "extreme aspect ratio -> 'See main site'")
 
@@ -232,7 +243,7 @@ async def main() -> None:
     check("#3008: " in body(sent_to(1, n0)[0][1]), "up-to-date user's /prev goes to the comic before the pushed one")
 
     # remove via /users button
-    await feed(cb_update(1, "ur:42")); check(B.store.users[42]["status"] == "rejected", "admin removes user via /users")
+    await feed(cb_update(1, "ur:42:0")); check(B.store.users[42]["status"] == "rejected", "admin removes user via /users")
     state["latest"] = 3010; n0 = len(calls); await B.check_job(ctx)
     check(len(sent_to(42, n0)) == 0, "removed user gets nothing")
     n0 = len(calls); await feed(msg_update(42, "/latest")); check(len(calls) == n0, "removed user silently ignored")
@@ -243,7 +254,7 @@ async def main() -> None:
     n0 = len(calls); await feed(msg_update(43, "pls")); check(len(calls) == n0, "rejected user can't re-trigger notification")
 
     # --- blocked-bot handling
-    await feed(cb_update(1, "ua:42"))
+    await feed(cb_update(1, "ua:42:0"))
     blocked.add(42); state["latest"] = 3011; n0 = len(calls); await B.check_job(ctx)
     check(B.store.users[42]["active"] is False, "403 -> user marked inactive")
     check(any("blocked the bot" in p.get("text", "") for n, p in sent_to(1, n0)), "admin told about the block")
@@ -264,6 +275,33 @@ async def main() -> None:
     state["down"] = False; n0 = len(calls); await B.check_job(ctx)
     check(any("recovered" in p.get("text", "") for n, p in sent_to(1, n0)), "recovery message")
     check(B.health.consecutive_failures == 0, "failure counter reset")
+
+    # --- /users stays within Telegram's limits with lots of users, and pages through everyone
+    for i in range(25):
+        B.store.users[5000 + i] = {"name": f"User {i}", "username": None, "status": "rejected", "active": True, "paused": False, "last_sent": None}
+    B.store.users[9999] = {"name": "Pending Pat", "username": None, "status": "pending", "active": True, "paused": False, "last_sent": None}
+    seen: set[int] = set()
+    page = 0
+    while True:
+        text, kb = B.render_users(page)
+        assert kb is not None
+        buttons = [b for row in kb.inline_keyboard for b in row]
+        check(len(buttons) <= 100 and len(text) < 4096, f"/users page {page}: {len(buttons)} buttons, {len(text)} chars (within limits)")
+        data = [str(b.callback_data) for b in buttons]
+        seen |= {int(c.split(":")[1]) for c in data if c.split(":")[0] in ("ua", "ur")}
+        later = [int(c.split(":")[1]) for c in data if c.startswith("up:") and int(c.split(":")[1]) > page]
+        if page == 0:
+            check("Pending Pat" in text, "pending requests are listed on the first page")
+        if not later:
+            break
+        page = later[0]
+    check(seen == {uid for uid in B.store.users if uid != 1}, "every user is reachable through some page of /users")
+    n0 = len(calls); await feed(msg_update(1, "/users", name="Yossi", username="y"))
+    check("page 1/" in sent_to(1, n0)[0][1]["text"], "/users command shows page 1")
+    n0 = len(calls); await feed(cb_update(1, "up:1"))
+    check(any(n == "editMessageText" and "page 2/" in p["text"] for n, p in calls[n0:]), "paging button edits the list to page 2")
+    for uid in [u for u in B.store.users if u >= 5000]:
+        del B.store.users[uid]
 
     # --- persistence
     s2 = Store(os.environ["STATE_FILE"])

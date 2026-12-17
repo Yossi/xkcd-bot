@@ -25,6 +25,7 @@ from telegram import (
     Bot,
     BotCommand,
     BotCommandScopeChat,
+    CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
@@ -227,12 +228,31 @@ async def set_status(bot: Bot, uid: int, status: str) -> None:
             log.exception("couldn't welcome user %s", uid)
 
 
-def render_users() -> tuple[str, InlineKeyboardMarkup | None]:
-    lines = ["<b>Users</b>", "You (admin)"]
-    rows = []
-    for uid, rec in store.users.items():
-        if uid == ADMIN_ID:
-            continue
+# Telegram allows at most ~100 inline buttons and 4096 characters per message,
+# so the /users list is paged.
+USERS_PER_PAGE = 8
+_STATUS_ORDER = {PENDING: 0, APPROVED: 1, REJECTED: 2}
+
+
+def render_users(page: int = 0) -> tuple[str, InlineKeyboardMarkup | None]:
+    # Pending requests first, since those are the ones that need action.
+    others = sorted(
+        ((uid, rec) for uid, rec in store.users.items() if uid != ADMIN_ID),
+        key=lambda item: _STATUS_ORDER.get(item[1]["status"], 3),
+    )
+    if not others:
+        return "<b>Users</b>\nNo one else has asked for access yet.", None
+
+    pages = (len(others) + USERS_PER_PAGE - 1) // USERS_PER_PAGE
+    page = max(0, min(page, pages - 1))
+    counts = {s: sum(1 for _, r in others if r["status"] == s) for s in _STATUS_ORDER}
+    header = (
+        f"<b>Users</b>: {counts[APPROVED]} approved, {counts[PENDING]} pending, {counts[REJECTED]} rejected"
+        + (f" (page {page + 1}/{pages})" if pages > 1 else "")
+    )
+    lines = [header, "You (admin)"]
+    rows: list[list[InlineKeyboardButton]] = []
+    for uid, rec in others[page * USERS_PER_PAGE : (page + 1) * USERS_PER_PAGE]:
         status = rec["status"]
         if status == APPROVED:
             desc = "approved"
@@ -245,12 +265,25 @@ def render_users() -> tuple[str, InlineKeyboardMarkup | None]:
         lines.append(f"• {user_label(uid, rec)} - {desc}")
         short = (rec.get("name") or str(uid))[:20]
         if status == APPROVED:
-            rows.append([InlineKeyboardButton(f"🚫 Remove {short}", callback_data=f"ur:{uid}")])
+            rows.append([InlineKeyboardButton(f"🚫 Remove {short}", callback_data=f"ur:{uid}:{page}")])
         else:
-            rows.append([InlineKeyboardButton(f"✅ Approve {short}", callback_data=f"ua:{uid}")])
-    if not rows:
-        lines.append("\nNo one else has asked for access yet.")
-    return "\n".join(lines), InlineKeyboardMarkup(rows) if rows else None
+            rows.append([InlineKeyboardButton(f"✅ Approve {short}", callback_data=f"ua:{uid}:{page}")])
+
+    nav: list[InlineKeyboardButton] = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("◀ Prev", callback_data=f"up:{page - 1}"))
+    if page < pages - 1:
+        nav.append(InlineKeyboardButton("Next ▶", callback_data=f"up:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+async def edit_or_ignore(q: CallbackQuery, text: str, kb: InlineKeyboardMarkup | None) -> None:
+    try:
+        await q.edit_message_text(text, reply_markup=kb)
+    except BadRequest:
+        pass  # e.g. "message is not modified" on a double tap
 
 
 async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -259,8 +292,17 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if q.from_user.id != ADMIN_ID:
         await q.answer()
         return
-    action, raw = q.data.split(":")
-    uid = int(raw)
+    # Callback data: a:UID / r:UID (access-request buttons),
+    # ua:UID:PAGE / ur:UID:PAGE (user-list buttons), up:PAGE (list paging).
+    action, *args = q.data.split(":")
+
+    if action == "up":
+        text, kb = render_users(int(args[0]))
+        await q.answer()
+        await edit_or_ignore(q, text, kb)
+        return
+
+    uid = int(args[0])
     rec = store.users.get(uid)
     if rec is None or uid == ADMIN_ID:
         await q.answer("Unknown user")
@@ -270,14 +312,11 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await set_status(ctx.bot, uid, APPROVED if approve else REJECTED)
     await q.answer("Approved" if approve else "Rejected")
 
-    if action.startswith("u"):  # came from the /users list: refresh it
-        text, kb = render_users()
+    if action.startswith("u"):  # came from the /users list: refresh the page it was on
+        text, kb = render_users(int(args[1]))
     else:  # came from an access-request notification: show the outcome
         text, kb = f"{'✅ Approved' if approve else '❌ Rejected'}: {user_label(uid, rec)}", None
-    try:
-        await q.edit_message_text(text, reply_markup=kb)
-    except BadRequest:
-        pass  # e.g. "message is not modified" on a double tap
+    await edit_or_ignore(q, text, kb)
 
 
 # ---------------------------------------------------------------- commands ----
@@ -584,7 +623,7 @@ def build_app() -> App:
     app.add_handler(CommandHandler("resume", cmd_resume))
     app.add_handler(CommandHandler("users", cmd_users))
     app.add_handler(CommandHandler("status", cmd_status))
-    app.add_handler(CallbackQueryHandler(on_button, pattern=r"^(a|r|ua|ur):\d+$"))
+    app.add_handler(CallbackQueryHandler(on_button, pattern=r"^(?:(?:a|r):\d+|(?:ua|ur):\d+:\d+|up:\d+)$"))
     app.add_error_handler(on_error)
 
     job_queue = app.job_queue
