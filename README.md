@@ -3,7 +3,7 @@
 A private Telegram bot that periodically checks [xkcd](https://xkcd.com/) and sends newly published comics to approved users.
 Made almost entirely by AI. Including this README.
 
-The bot sends each comic as three messages: a header (the linked title, the comic number, and a link to [Explain xkcd](https://www.explainxkcd.com/), one per line), the image or a fallback link, and the alt text in a spoiler. None of the links show a preview. It also supports on-demand comic lookup and navigation.
+The bot sends each comic as three messages: a header (the comic number, the linked title, the publication date as YYYY-MM-DD, and a link to [Explain xkcd](https://www.explainxkcd.com/), one per line), the image or a fallback link, and the alt text in a spoiler. None of the links show a preview. It also supports on-demand comic lookup and navigation.
 
 ## Features
 
@@ -29,7 +29,7 @@ The bot sends each comic as three messages: a header (the linked title, the comi
 | `/pause` | Pause new-comic notifications |
 | `/resume` | Resume notifications and skip comics released while paused |
 
-Comic #404 doesn't exist on xkcd (that's the joke), so the bot makes one up: the title "Not Found", the text "This comic not found." where the image would be, and "This message intentionally left blank." as the alt text. It is reachable with `/xkcd 404`, `/prev` and `/next`, but `/random` never picks it.
+Comic #404 doesn't exist on xkcd (that's the joke), so the bot makes one up: the title "Not Found", the date 2008-04-01, the text "This comic not found." where the image would be, and "This message intentionally left blank." as the alt text. It is reachable with `/xkcd 404`, `/prev` and `/next`, but `/random` never picks it.
 
 ### Admin only
 

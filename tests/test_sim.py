@@ -60,6 +60,8 @@ def handler(request: httpx.Request) -> httpx.Response:
     else: n = int(p.strip("/").split("/")[0])
     if n == 404 or n > state["latest"]: return httpx.Response(404)
     d = {"num": n, "title": f"Title <{n}> & co", "alt": f"alt <b>{n}</b>", "img": f"https://imgs.xkcd.com/comics/c{n}.png"}
+    if n != 2992:  # one comic without date info, to check the date line is optional
+        d.update(year="2026", month="1", day="5")  # xkcd's dates are unpadded strings
     if n in state["special"]: d["extra_parts"] = {"x": 1}
     return httpx.Response(200, json=d)
 
@@ -112,9 +114,10 @@ async def main() -> None:
     seq = [n for n, p in sent_to(1, n0)][:3]
     check(seq == ["sendMessage", "sendPhoto", "sendMessage"], f"message order {seq}")
     t = sent_to(1, n0)
-    check(t[0][1]["text"] == '<a href="https://xkcd.com/2991/">Title &lt;2991&gt; &amp; co</a>\n#2991\n<a href="https://www.explainxkcd.com/wiki/index.php/2991">explain xkcd</a>', "message 1: linked title (escaped) / #number / explainxkcd link, one per line")
+    check(t[0][1]["text"] == '#2991\n<a href="https://xkcd.com/2991/">Title &lt;2991&gt; &amp; co</a>\n2026-01-05\n<a href="https://www.explainxkcd.com/wiki/index.php/2991">explain xkcd</a>', "message 1: #number / linked title (escaped) / date / explainxkcd link, one per line")
     check(t[2][1]["text"] == "<tg-spoiler>alt &lt;b&gt;2991&lt;/b&gt;</tg-spoiler>", "alt text in spoiler, escaped")
     check(len(sent_to(1, n0)) == 30, "exactly 3 messages per comic (no separate explain message)")
+    check(t[3][1]["text"] == '#2992\n<a href="https://xkcd.com/2992/">Title &lt;2992&gt; &amp; co</a>\n<a href="https://www.explainxkcd.com/wiki/index.php/2992">explain xkcd</a>', "comic without date info: the date line is simply omitted")
     check(t[0][1].get("parse_mode") == "HTML", "parse_mode HTML")
     allmsgs = sent_to(1, n0, ("sendMessage",))
     check(all(json.loads(p["link_preview_options"])["is_disabled"] if isinstance(p.get("link_preview_options"), str) else p["link_preview_options"]["is_disabled"] for n, p in allmsgs), "link previews disabled on every text message")
@@ -174,7 +177,7 @@ async def main() -> None:
     check("doesn't exist" in sent_to(42, n0)[0][1]["text"], "/xkcd past the latest -> doesn't exist")
     n0 = len(calls); await feed(msg_update(42, "/xkcd 404")); s = sent_to(42, n0)
     check([n for n, p in s] == ["sendMessage"] * 3, "#404: three text messages, no image")
-    check(s[0][1]["text"] == '<a href="https://xkcd.com/404/">Not Found</a>\n#404\n<a href="https://www.explainxkcd.com/wiki/index.php/404">explain xkcd</a>', "#404: Not Found / #404 / explain xkcd link")
+    check(s[0][1]["text"] == '#404\n<a href="https://xkcd.com/404/">Not Found</a>\n2008-04-01\n<a href="https://www.explainxkcd.com/wiki/index.php/404">explain xkcd</a>', "#404: #404 / Not Found / 2008-04-01 / explain xkcd link")
     check(s[1][1]["text"] == "This comic not found.", "#404: 'This comic not found.' instead of an image")
     check(s[2][1]["text"] == "<tg-spoiler>This message intentionally left blank.</tg-spoiler>", "#404: blank-message alt text")
     n0 = len(calls); await feed(msg_update(42, "/random")); check(len(sent_to(42, n0)) == 3, "/random")
@@ -191,11 +194,11 @@ async def main() -> None:
     n0 = len(calls); await feed(msg_update(42, "/next"))
     check(len(sent_to(42, n0)) == 1 and "latest" in sent_to(42, n0)[0][1]["text"], "/next at the latest -> message, no comic")
     await feed(msg_update(42, "/xkcd 405")); n0 = len(calls); await feed(msg_update(42, "/prev"))
-    check("Not Found</a>\n#404\n" in sent_to(42, n0)[0][1]["text"], "/prev from #405 -> #404")
+    check(sent_to(42, n0)[0][1]["text"].startswith("#404\n"), "/prev from #405 -> #404")
     n0 = len(calls); await feed(msg_update(42, "/prev"))
     check("#403" in sent_to(42, n0)[0][1]["text"], "/prev from #404 -> #403")
     await feed(msg_update(42, "/xkcd 403")); n0 = len(calls); await feed(msg_update(42, "/next"))
-    check("Not Found</a>\n#404\n" in sent_to(42, n0)[0][1]["text"], "/next from #403 -> #404")
+    check(sent_to(42, n0)[0][1]["text"].startswith("#404\n"), "/next from #403 -> #404")
     n0 = len(calls); await feed(msg_update(42, "/next"))
     check("#405" in sent_to(42, n0)[0][1]["text"], "/next from #404 -> #405")
     await feed(msg_update(42, "/xkcd 1")); n0 = len(calls); await feed(msg_update(42, "/prev"))
@@ -218,9 +221,9 @@ async def main() -> None:
     check(B.store.users[42].get("cursor") == 1, "push leaves a browsing user's /next position alone")
     check(B.store.users[1].get("cursor") == 3009, "push moves the position of a user who is up to date")
     n0 = len(calls); await feed(msg_update(42, "/next"))
-    check("\n#2\n" in sent_to(42, n0)[0][1]["text"], "browsing user's /next continues from where they were (#2)")
+    check(sent_to(42, n0)[0][1]["text"].startswith("#2\n"), "browsing user's /next continues from where they were (#2)")
     n0 = len(calls); await feed(msg_update(1, "/prev", name="Yossi", username="y"))
-    check("\n#3008\n" in sent_to(1, n0)[0][1]["text"], "up-to-date user's /prev goes to the comic before the pushed one")
+    check(sent_to(1, n0)[0][1]["text"].startswith("#3008\n"), "up-to-date user's /prev goes to the comic before the pushed one")
 
     # remove via /users button
     await feed(cb_update(1, "ur:42")); check(B.store.users[42]["status"] == "rejected", "admin removes user via /users")

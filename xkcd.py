@@ -11,7 +11,7 @@ import io
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 import httpx
@@ -41,6 +41,7 @@ class Comic:
     alt: str
     image: Image | None  # None => post fallback_text (or "see main site") instead
     fallback_text: str | None = None  # HTML-safe text to post in place of the image
+    published: date | None = None
 
     @property
     def page_url(self) -> str:
@@ -52,8 +53,8 @@ class Comic:
 
 
 # #404 is the joke comic: xkcd.com/404 is the server's "not found" page, so there's
-# no JSON for it. explain xkcd lists it as "404: Not Found" and notes it has no
-# title text, so the alt text below is our own invention.
+# no JSON for it. explain xkcd lists it as "404: Not Found", released 2008-04-01,
+# with no title text, so the alt text below is our own invention.
 NOT_FOUND_NUM = 404
 NOT_FOUND_COMIC = Comic(
     num=NOT_FOUND_NUM,
@@ -61,6 +62,7 @@ NOT_FOUND_COMIC = Comic(
     alt="This message intentionally left blank.",
     image=None,
     fallback_text="This comic not found.",
+    published=date(2008, 4, 1),
 )
 
 
@@ -109,6 +111,7 @@ class XkcdClient:
             title=data["title"],
             alt=data.get("alt", ""),
             image=image,
+            published=_parse_date(data),
         )
 
     async def _prepare_image(self, data: dict[str, Any]) -> Image | None:
@@ -127,6 +130,14 @@ class XkcdClient:
         r.raise_for_status()
         # Pillow work is CPU-bound; keep it off the event loop.
         return await asyncio.to_thread(_vet_image, num, r.content, ext)
+
+
+def _parse_date(data: dict[str, Any]) -> date | None:
+    """xkcd gives year/month/day as unpadded strings, e.g. "2026", "1", "5"."""
+    try:
+        return date(int(data["year"]), int(data["month"]), int(data["day"]))
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _vet_image(num: int, raw: bytes, ext: str) -> Image | None:
@@ -193,13 +204,13 @@ async def with_retry[T](fn: Callable[..., Awaitable[T]], *args: Any, **kwargs: A
 
 
 async def send_comic(bot: Bot, chat_id: int, comic: Comic) -> None:
-    """Send one comic as three messages: a header (linked title, comic number and
-    explainxkcd link, one per line), the image, and the alt text."""
-    header = (
-        f'<a href="{comic.page_url}">{html.escape(comic.title)}</a>\n'
-        f"#{comic.num}\n"
-        f'<a href="{comic.explain_url}">explain xkcd</a>'
-    )
+    """Send one comic as three messages: a header (comic number, linked title,
+    publication date, explainxkcd link, one per line), the image, and the alt text."""
+    lines = [f"#{comic.num}", f'<a href="{comic.page_url}">{html.escape(comic.title)}</a>']
+    if comic.published:
+        lines.append(comic.published.isoformat())
+    lines.append(f'<a href="{comic.explain_url}">explain xkcd</a>')
+    header = "\n".join(lines)
     await with_retry(bot.send_message, chat_id, header)
 
     sent_image = False
