@@ -3,7 +3,7 @@
 A private Telegram bot that periodically checks [xkcd](https://xkcd.com/) and sends newly published comics to approved users.
 Made almost entirely by AI. Including this README.
 
-The bot sends each comic as three messages: a header (the comic number, the linked title, the publication date as YYYY-MM-DD, and a link to [Explain xkcd](https://www.explainxkcd.com/), one per line), the image or a fallback link, and the alt text in a spoiler. None of the links show a preview. It also supports on-demand comic lookup and navigation.
+The bot sends each comic as one message: the image (when available) with a caption containing the publication date, comic number and linked title together on the first line, followed by spoiler-wrapped alt text and an Explain xkcd link. Telegram displays an attached image above its caption. If an image cannot be sent, the message includes a link to the comic in the same position in the content. None of the links show a preview. It also supports on-demand comic lookup and navigation.
 
 ## Features
 

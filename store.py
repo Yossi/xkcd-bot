@@ -58,6 +58,8 @@ class Store:
             "latest_seen": self.latest_seen,
             "users": {str(uid): rec for uid, rec in self.users.items()},
         }
+        parent = os.path.dirname(os.path.abspath(self.path))
+        os.makedirs(parent, exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(data, f, indent=2)

@@ -34,7 +34,7 @@ async def fake_do_request(self: HTTPXRequest, url: str, method: str, request_dat
         res: Any = {"id": 999, "is_bot": True, "first_name": "T", "username": "xkcd_test_bot"}
     elif name in ("sendMessage", "sendPhoto", "sendAnimation", "editMessageText"):
         chat = params.get("chat_id", 1)
-        if name == "sendMessage" and int(chat) in blocked:
+        if name in ("sendMessage", "sendPhoto", "sendAnimation") and int(chat) in blocked:
             return 403, json.dumps({"ok": False, "error_code": 403,
                           "description": "Forbidden: bot was blocked by the user"}).encode()
         msg_id[0] += 1
@@ -89,7 +89,15 @@ def check(cond: bool, label: str) -> None:
 def sent_to(chat: int, since: int = 0, methods: tuple[str, ...] = ("sendMessage", "sendPhoto", "sendAnimation")) -> list[tuple[str, dict[str, Any]]]:
     return [(n, p) for n, p in calls[since:] if n in methods and int(p.get("chat_id", 0)) == chat]
 
+def body(params: dict[str, Any]) -> str:
+    return params.get("text", params.get("caption", ""))
+
 async def main() -> None:
+    nested_state = os.path.join(tmp, "missing", "state.json")
+    nested_store = B.Store(nested_state)
+    nested_store.save()
+    check(os.path.isfile(nested_state), "state persistence creates a missing parent directory")
+
     app = B.build_app()  # no state file: a fresh install
     B.xk.http = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
     await app.initialize()
@@ -107,17 +115,17 @@ async def main() -> None:
     # --- catch-up delivery of 2991..3000 to admin
     n0 = len(calls)
     await B.check_job(ctx)
-    texts = [p.get("text") for n, p in sent_to(1, n0, ("sendMessage",))]
     photos = [1 for n, p in sent_to(1, n0, ("sendPhoto",))]
-    check(len(photos) == 10 and len(texts) == 20, "admin caught up on 10 comics (20 text msgs + 10 photos)")
-    # first comic: order title, photo, alt, explain
-    seq = [n for n, p in sent_to(1, n0)][:3]
-    check(seq == ["sendMessage", "sendPhoto", "sendMessage"], f"message order {seq}")
+    check(len(photos) == 10 and len(sent_to(1, n0)) == 10, "admin caught up on 10 comics in 10 photo messages")
     t = sent_to(1, n0)
-    check(t[0][1]["text"] == '#2991\n<a href="https://xkcd.com/2991/">Title &lt;2991&gt; &amp; co</a>\n2026-01-05\n<a href="https://www.explainxkcd.com/wiki/index.php/2991">explain xkcd</a>', "message 1: #number / linked title (escaped) / date / explainxkcd link, one per line")
-    check(t[2][1]["text"] == "<tg-spoiler>alt &lt;b&gt;2991&lt;/b&gt;</tg-spoiler>", "alt text in spoiler, escaped")
-    check(len(sent_to(1, n0)) == 30, "exactly 3 messages per comic (no separate explain message)")
-    check(t[3][1]["text"] == '#2992\n<a href="https://xkcd.com/2992/">Title &lt;2992&gt; &amp; co</a>\n<a href="https://www.explainxkcd.com/wiki/index.php/2992">explain xkcd</a>', "comic without date info: the date line is simply omitted")
+    expected_caption = "\n".join((
+        '2026-01-05 #2991: <a href="https://xkcd.com/2991/">Title &lt;2991&gt; &amp; co</a>',
+        "<tg-spoiler>alt &lt;b&gt;2991&lt;/b&gt;</tg-spoiler>",
+        '<a href="https://www.explainxkcd.com/wiki/index.php/2991">explain xkcd</a>',
+    ))
+    check(t[0][1]["caption"] == expected_caption, "date and number/title share the first caption line")
+    check(len(sent_to(1, n0)) == 10, "exactly one message per comic")
+    check(t[1][1]["caption"] == '#2992: <a href="https://xkcd.com/2992/">Title &lt;2992&gt; &amp; co</a>\n<tg-spoiler>alt &lt;b&gt;2992&lt;/b&gt;</tg-spoiler>\n<a href="https://www.explainxkcd.com/wiki/index.php/2992">explain xkcd</a>', "comic without date info starts with number/title")
     check(t[0][1].get("parse_mode") == "HTML", "parse_mode HTML")
     allmsgs = sent_to(1, n0, ("sendMessage",))
     check(all(json.loads(p["link_preview_options"])["is_disabled"] if isinstance(p.get("link_preview_options"), str) else p["link_preview_options"]["is_disabled"] for n, p in allmsgs), "link previews disabled on every text message")
@@ -152,55 +160,53 @@ async def main() -> None:
     n0 = len(calls); await B.check_job(ctx)
     for chat in (1, 42):
         s = sent_to(chat, n0)
-        check([n for n, p in s] == ["sendMessage", "sendMessage", "sendMessage"] and "See main site" in s[1][1]["text"], f"special comic -> 'See main site' for {chat}")
+        check([n for n, p in s] == ["sendMessage"] and "See main site" in body(s[0][1]) and "tg-spoiler" in body(s[0][1]), f"special comic -> one fallback message with alt text for {chat}")
     state["latest"] = 3005; n0 = len(calls)
     await B.check_job(ctx)
     check(len(sent_to(42, n0, ("sendPhoto",))) == 4, "4 normal comics sent as photos (3002-3005)")
     state["latest"] = 3006; n0 = len(calls); await B.check_job(ctx)
-    check("See main site" in sent_to(1, n0)[1][1]["text"], "extreme aspect ratio -> 'See main site'")
+    check("See main site" in body(sent_to(1, n0)[0][1]), "extreme aspect ratio -> 'See main site'")
 
     # --- pause / resume
     await feed(msg_update(42, "/pause", name="Bob")); state["latest"] = 3007
     n0 = len(calls); await B.check_job(ctx)
-    check(len(sent_to(42, n0)) == 0 and len(sent_to(1, n0)) == 3, "paused user skipped, admin still served")
+    check(len(sent_to(42, n0)) == 0 and len(sent_to(1, n0)) == 1, "paused user skipped, admin still served")
     await feed(msg_update(42, "/resume")); state["latest"] = 3008
     n0 = len(calls); await B.check_job(ctx)
-    check(len(sent_to(42, n0)) == 3, "resumed user gets only comic after resume (3008)")
-    check("3008" in sent_to(42, n0)[0][1]["text"], "…which is #3008")
+    check(len(sent_to(42, n0)) == 1, "resumed user gets only comic after resume (3008)")
+    check("3008" in body(sent_to(42, n0)[0][1]), "…which is #3008")
 
     # --- on-demand commands
     n0 = len(calls); await feed(msg_update(42, "/xkcd 927"))
-    check(len(sent_to(42, n0)) == 3 and "#927" in sent_to(42, n0)[0][1]["text"], "/xkcd 927")
+    check(len(sent_to(42, n0)) == 1 and "#927" in body(sent_to(42, n0)[0][1]), "/xkcd 927")
     n0 = len(calls); await feed(msg_update(42, "/xkcd nope"))
     check("Usage" in sent_to(42, n0)[0][1]["text"], "/xkcd bad arg -> usage")
     n0 = len(calls); await feed(msg_update(42, "/xkcd 99999"))
     check("doesn't exist" in sent_to(42, n0)[0][1]["text"], "/xkcd past the latest -> doesn't exist")
     n0 = len(calls); await feed(msg_update(42, "/xkcd 404")); s = sent_to(42, n0)
-    check([n for n, p in s] == ["sendMessage"] * 3, "#404: three text messages, no image")
-    check(s[0][1]["text"] == '#404\n<a href="https://xkcd.com/404/">Not Found</a>\n2008-04-01\n<a href="https://www.explainxkcd.com/wiki/index.php/404">explain xkcd</a>', "#404: #404 / Not Found / 2008-04-01 / explain xkcd link")
-    check(s[1][1]["text"] == "This comic not found.", "#404: 'This comic not found.' instead of an image")
-    check(s[2][1]["text"] == "<tg-spoiler>This message intentionally left blank.</tg-spoiler>", "#404: blank-message alt text")
-    n0 = len(calls); await feed(msg_update(42, "/random")); check(len(sent_to(42, n0)) == 3, "/random")
+    check([n for n, p in s] == ["sendMessage"], "#404: one text message, no image")
+    check(s[0][1]["text"] == '2008-04-01 #404: <a href="https://xkcd.com/404/">Not Found</a>\nThis comic not found.\n<tg-spoiler>This message intentionally left blank.</tg-spoiler>\n<a href="https://www.explainxkcd.com/wiki/index.php/404">explain xkcd</a>', "#404 includes date and number/title on one line")
+    n0 = len(calls); await feed(msg_update(42, "/random")); check(len(sent_to(42, n0)) == 1, "/random")
     picks = iter([404, 404, 77]); real_randint = random.randint; random.randint = lambda a, b: next(picks)
     n0 = len(calls); await feed(msg_update(42, "/random")); random.randint = real_randint
-    check("#77" in sent_to(42, n0)[0][1]["text"] and len(sent_to(42, n0)) == 3, "/random never picks #404 (re-rolls)")
-    n0 = len(calls); await feed(msg_update(42, "/latest")); check("#3008" in sent_to(42, n0)[0][1]["text"], "/latest")
+    check("#77" in body(sent_to(42, n0)[0][1]) and len(sent_to(42, n0)) == 1, "/random never picks #404 (re-rolls)")
+    n0 = len(calls); await feed(msg_update(42, "/latest")); check("#3008" in body(sent_to(42, n0)[0][1]), "/latest")
 
     # --- /prev and /next step relative to the last comic seen
     n0 = len(calls); await feed(msg_update(42, "/prev"))
-    check("#3007" in sent_to(42, n0)[0][1]["text"], "/prev -> #3007 (after /latest showed #3008)")
+    check("#3007" in body(sent_to(42, n0)[0][1]), "/prev -> #3007 (after /latest showed #3008)")
     n0 = len(calls); await feed(msg_update(42, "/next"))
-    check("#3008" in sent_to(42, n0)[0][1]["text"], "/next -> #3008")
+    check("#3008" in body(sent_to(42, n0)[0][1]), "/next -> #3008")
     n0 = len(calls); await feed(msg_update(42, "/next"))
     check(len(sent_to(42, n0)) == 1 and "latest" in sent_to(42, n0)[0][1]["text"], "/next at the latest -> message, no comic")
     await feed(msg_update(42, "/xkcd 405")); n0 = len(calls); await feed(msg_update(42, "/prev"))
-    check(sent_to(42, n0)[0][1]["text"].startswith("#404\n"), "/prev from #405 -> #404")
+    check(body(sent_to(42, n0)[0][1]).startswith("2008-04-01 #404:"), "/prev from #405 -> #404")
     n0 = len(calls); await feed(msg_update(42, "/prev"))
-    check("#403" in sent_to(42, n0)[0][1]["text"], "/prev from #404 -> #403")
+    check("#403" in body(sent_to(42, n0)[0][1]), "/prev from #404 -> #403")
     await feed(msg_update(42, "/xkcd 403")); n0 = len(calls); await feed(msg_update(42, "/next"))
-    check(sent_to(42, n0)[0][1]["text"].startswith("#404\n"), "/next from #403 -> #404")
+    check(body(sent_to(42, n0)[0][1]).startswith("2008-04-01 #404:"), "/next from #403 -> #404")
     n0 = len(calls); await feed(msg_update(42, "/next"))
-    check("#405" in sent_to(42, n0)[0][1]["text"], "/next from #404 -> #405")
+    check("#405" in body(sent_to(42, n0)[0][1]), "/next from #404 -> #405")
     await feed(msg_update(42, "/xkcd 1")); n0 = len(calls); await feed(msg_update(42, "/prev"))
     check("first" in sent_to(42, n0)[0][1]["text"], "/prev at #1 -> message")
 
@@ -217,13 +223,13 @@ async def main() -> None:
         check(B.ago(datetime.now(timezone.utc) - delta) == expect, f"ago() -> {expect}")
     # --- a pushed comic must not take a browsing user's place away
     state["latest"] = 3009; n0 = len(calls); await B.check_job(ctx)
-    check(len(sent_to(42, n0)) == 3, "browsing user still receives the pushed comic")
+    check(len(sent_to(42, n0)) == 1, "browsing user still receives the pushed comic")
     check(B.store.users[42].get("cursor") == 1, "push leaves a browsing user's /next position alone")
     check(B.store.users[1].get("cursor") == 3009, "push moves the position of a user who is up to date")
     n0 = len(calls); await feed(msg_update(42, "/next"))
-    check(sent_to(42, n0)[0][1]["text"].startswith("#2\n"), "browsing user's /next continues from where they were (#2)")
+    check("#2: " in body(sent_to(42, n0)[0][1]), "browsing user's /next continues from where they were (#2)")
     n0 = len(calls); await feed(msg_update(1, "/prev", name="Yossi", username="y"))
-    check(sent_to(1, n0)[0][1]["text"].startswith("#3008\n"), "up-to-date user's /prev goes to the comic before the pushed one")
+    check("#3008: " in body(sent_to(1, n0)[0][1]), "up-to-date user's /prev goes to the comic before the pushed one")
 
     # remove via /users button
     await feed(cb_update(1, "ur:42")); check(B.store.users[42]["status"] == "rejected", "admin removes user via /users")
