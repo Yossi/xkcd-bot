@@ -32,9 +32,9 @@ async def fake_do_request(self: HTTPXRequest, url: str, method: str, request_dat
     calls.append((name, params))
     if name == "getMe":
         res: Any = {"id": 999, "is_bot": True, "first_name": "T", "username": "xkcd_test_bot"}
-    elif name in ("sendMessage", "sendPhoto", "sendAnimation", "editMessageText"):
+    elif name in ("sendMessage", "sendPhoto", "sendAnimation", "sendDocument", "editMessageText"):
         chat = params.get("chat_id", 1)
-        if name in ("sendMessage", "sendPhoto", "sendAnimation") and int(chat) in blocked:
+        if name in ("sendMessage", "sendPhoto", "sendAnimation", "sendDocument") and int(chat) in blocked:
             return 403, json.dumps({"ok": False, "error_code": 403,
                           "description": "Forbidden: bot was blocked by the user"}).encode()
         msg_id[0] += 1
@@ -54,7 +54,8 @@ def handler(request: httpx.Request) -> httpx.Response:
     if request.url.host == "imgs.xkcd.com":
         n = int(p.split("c")[-1].split(".")[0])
         if n == 3005: return httpx.Response(200, content=png((300, 100), "RGBA", (0, 0, 0, 0)))   # transparent
-        if n == 3006: return httpx.Response(200, content=png((5000, 100)))                        # ratio too big
+        if n == 3006: return httpx.Response(200, content=png((5000, 100)))                        # ratio too big for a photo
+        if n == 3338: return httpx.Response(200, content=png((740, 12433)))                      # very tall
         return httpx.Response(200, content=png((400, 200)))
     if p == "/info.0.json": n = state["latest"]
     else: n = int(p.strip("/").split("/")[0])
@@ -67,6 +68,7 @@ def handler(request: httpx.Request) -> httpx.Response:
     if n != 2992:  # one comic without date info, to check the date line is optional
         d.update(year="2026", month="1", day="5")  # xkcd's dates are unpadded strings
     if n in state["special"]: d["extra_parts"] = {"x": 1}
+    if n == 3338: d["extra_parts"] = {"social_preview": "https://imgs.xkcd.com/crop.png"}
     return httpx.Response(200, json=d)
 
 # ---------------- helpers ----------------
@@ -90,7 +92,7 @@ def check(cond: bool, label: str) -> None:
     if not cond: sys.exit(1)
     ok_count += 1
 
-def sent_to(chat: int, since: int = 0, methods: tuple[str, ...] = ("sendMessage", "sendPhoto", "sendAnimation")) -> list[tuple[str, dict[str, Any]]]:
+def sent_to(chat: int, since: int = 0, methods: tuple[str, ...] = ("sendMessage", "sendPhoto", "sendAnimation", "sendDocument")) -> list[tuple[str, dict[str, Any]]]:
     return [(n, p) for n, p in calls[since:] if n in methods and int(p.get("chat_id", 0)) == chat]
 
 def body(params: dict[str, Any]) -> str:
@@ -176,7 +178,8 @@ async def main() -> None:
     check("<tg-spoiler>" in body(s[2][1]) and "explain xkcd" in body(s[2][1]), "...and holds the alt text and explain link")
     check("caption" in s[3][1], "text that fits a caption once HTML tags are discounted stays one captioned photo (3004)")
     state["latest"] = 3006; n0 = len(calls); await B.check_job(ctx)
-    check("See main site" in body(sent_to(1, n0)[0][1]), "extreme aspect ratio -> 'See main site'")
+    s = sent_to(1, n0)
+    check([n for n, p in s] == ["sendDocument"] and "#3006" in body(s[0][1]), "extreme aspect ratio -> one captioned file")
 
     # --- pause / resume
     await feed(msg_update(42, "/pause", name="Bob")); state["latest"] = 3007
@@ -202,6 +205,14 @@ async def main() -> None:
     n0 = len(calls); await feed(msg_update(42, "/random")); random.randint = real_randint
     check("#77" in body(sent_to(42, n0)[0][1]) and len(sent_to(42, n0)) == 1, "/random never picks #404 (re-rolls)")
     n0 = len(calls); await feed(msg_update(42, "/latest")); check("#3008" in body(sent_to(42, n0)[0][1]), "/latest")
+
+    # --- oversized images, social_preview and title overrides
+    state["latest"] = 3338; n0 = len(calls); await feed(msg_update(42, "/xkcd 3338"))
+    check([n for n, p in sent_to(42, n0)] == ["sendDocument"], "very tall comic with only social_preview -> file")
+    state["latest"] = 3008
+    n0 = len(calls); await feed(msg_update(42, "/xkcd 880"))
+    check('<a href="https://3d.xkcd.com/">' in body(sent_to(42, n0)[0][1]), "#880 title links to 3d.xkcd.com")
+    await feed(msg_update(42, "/latest"))  # restore the cursor for the checks below
 
     # --- /prev and /next step relative to the last comic seen
     n0 = len(calls); await feed(msg_update(42, "/prev"))
