@@ -26,16 +26,25 @@ log = logging.getLogger("xkcd-bot.xkcd")
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_PHOTO_DIMENSION_SUM = 10_000  # width + height
 MAX_PHOTO_RATIO = 20  # longer side / shorter side
-# Telegram's cap on photo/animation captions, counted in UTF-16 code units
-# after formatting is parsed (so HTML tags don't count).
+# Telegram scales photos down to roughly this on the longer side. Images that
+# would shrink below MIN_PHOTO_SCALE are illegible, so they're sent as files.
+PHOTO_RESIZE_SIDE = 1280
+MIN_PHOTO_SCALE = 0.6
+# Bot upload limit for documents and animations.
+MAX_FILE_BYTES = 50 * 1024 * 1024
+# Telegram's cap on photo/animation/document captions, counted in UTF-16 code
+# units after formatting is parsed (so HTML tags don't count).
 CAPTION_LIMIT = 1024
 
 ALERT = "🚨"  # flags the "see main site" link so it stands out
 
+# Comics whose title should link somewhere other than the usual page.
+TITLE_URL_OVERRIDES = {880: "https://3d.xkcd.com/"}
+
 
 @dataclass
 class Image:
-    kind: str  # "photo" or "animation"
+    kind: str  # "photo", "animation" or "document"
     filename: str
     data: bytes
 
@@ -52,6 +61,10 @@ class Comic:
     @property
     def page_url(self) -> str:
         return f"https://xkcd.com/{self.num}/"
+
+    @property
+    def title_url(self) -> str:
+        return TITLE_URL_OVERRIDES.get(self.num, self.page_url)
 
     @property
     def explain_url(self) -> str:
@@ -127,9 +140,17 @@ class XkcdClient:
         ext = img_url.rsplit(".", 1)[-1].lower()
 
         if num in self.main_site_only:
+            log.info("#%s: listed in MAIN_SITE_ONLY, using main site", num)
             return None
         # Interactive/special comics tend to carry extra_parts or a non-image img.
-        if "extra_parts" in data or ext not in {"png", "jpg", "jpeg", "gif"}:
+        # social_preview is only a crop for link previews and says nothing about
+        # the comic itself, so ignore it: img is judged by our own rules.
+        extra = set(data.get("extra_parts", {})) - {"social_preview"}
+        if extra:
+            log.info("#%s: has extra_parts %s, using main site", num, sorted(extra))
+            return None
+        if ext not in {"png", "jpg", "jpeg", "gif"}:
+            log.info("#%s: img is not a supported image (%r), using main site", num, img_url)
             return None
 
         r = await self.http.get(img_url)
@@ -154,12 +175,8 @@ def _vet_image(num: int, raw: bytes, ext: str) -> Image | None:
         log.info("#%s: can't decode image (%s), using main site", num, e)
         return None
 
-    if (
-        len(raw) > MAX_PHOTO_BYTES
-        or w + h > MAX_PHOTO_DIMENSION_SUM
-        or max(w, h) / max(1, min(w, h)) > MAX_PHOTO_RATIO
-    ):
-        log.info("#%s: image too big for Telegram (%sx%s, %s bytes)", num, w, h, len(raw))
+    if len(raw) > MAX_FILE_BYTES:
+        log.info("#%s: image too big to upload (%s bytes)", num, len(raw))
         return None
 
     if im.format == "GIF" and getattr(im, "is_animated", False):
@@ -175,9 +192,19 @@ def _vet_image(num: int, raw: bytes, ext: str) -> Image | None:
         out = io.BytesIO()
         bg.convert("RGB").save(out, "PNG")
         raw = out.getvalue()
-        if len(raw) > MAX_PHOTO_BYTES:
+        ext = "png"
+        if len(raw) > MAX_FILE_BYTES:
             return None
-        return Image("photo", "comic.png", raw)
+
+    as_file = (
+        len(raw) > MAX_PHOTO_BYTES
+        or w + h > MAX_PHOTO_DIMENSION_SUM
+        or max(w, h) / max(1, min(w, h)) > MAX_PHOTO_RATIO
+        or PHOTO_RESIZE_SIDE / max(w, h) < MIN_PHOTO_SCALE
+    )
+    if as_file:
+        log.info("#%s: sending as file (%sx%s, %s bytes)", num, w, h, len(raw))
+        return Image("document", f"xkcd-{num}.{ext}", raw)
 
     return Image("photo", f"comic.{ext}", raw)
 
@@ -219,6 +246,16 @@ async def _send_image(bot: Bot, chat_id: int, img: Image, caption: str | None) -
     file = InputFile(img.data, filename=img.filename)
     if img.kind == "animation":
         await with_retry(bot.send_animation, chat_id, animation=file, caption=caption, read_timeout=60, write_timeout=60)
+    elif img.kind == "document":
+        await with_retry(
+            bot.send_document,
+            chat_id,
+            document=file,
+            caption=caption,
+            disable_content_type_detection=True,  # keep it a plain file
+            read_timeout=60,
+            write_timeout=60,
+        )
     else:
         await with_retry(bot.send_photo, chat_id, photo=file, caption=caption, read_timeout=60, write_timeout=60)
 
@@ -227,12 +264,13 @@ async def send_comic(bot: Bot, chat_id: int, comic: Comic) -> None:
     """Send one comic. The text always starts with the date, number and title,
     because the last message sent is what the chat list previews.
 
-    - Image that fits: one message, the image with all the text as its caption.
+    - Image: one message, the image with all the text as its caption. Oversized
+      images are sent as a file rather than a photo.
     - Image, but the text is too long for a caption: the image alone, followed
       by a second message with all the text.
     - No usable image: one text message with a link in the image's place.
     """
-    number_title = f'#{comic.num}: <a href="{comic.page_url}">{html.escape(comic.title)}</a>'
+    number_title = f'#{comic.num}: <a href="{comic.title_url}">{html.escape(comic.title)}</a>'
     header = f"{comic.published.isoformat()} {number_title}" if comic.published else number_title
     alt = f"<tg-spoiler>{html.escape(comic.alt)}</tg-spoiler>"
     explain = f'<a href="{comic.explain_url}">explain xkcd</a>'

@@ -3,7 +3,7 @@
 A private Telegram bot that periodically checks [xkcd](https://xkcd.com/) and sends newly published comics to approved users.
 Made almost entirely by AI. Including this README.
 
-The bot sends each comic as one message: the image (when available) with a caption containing the publication date, comic number and linked title together on the first line, followed by spoiler-wrapped alt text and an Explain xkcd link. Telegram displays an attached image above its caption. If that text is too long for a Telegram caption (1024 characters), the image is sent alone and followed by a second message with the text, so the most recent message in the chat always begins with the date, number and title (which is what the chat list previews). If an image cannot be sent, the message includes a 🚨 See main site 🚨 link to the comic in the image's place. None of the links show a preview. It also supports on-demand comic lookup and navigation.
+The bot sends each comic as one message: the image (when available) with a caption containing the publication date, comic number and linked title together on the first line, followed by spoiler-wrapped alt text and an Explain xkcd link. Telegram displays an attached image above its caption. Images too large to read as inline photos are attached as files instead. The title of #880 links to [3d.xkcd.com](https://3d.xkcd.com/). If that text is too long for a Telegram caption (1024 characters), the image is sent alone and followed by a second message with the text, so the most recent message in the chat always begins with the date, number and title (which is what the chat list previews). If an image cannot be sent, the message includes a 🚨 See main site 🚨 link to the comic in the image's place. None of the links show a preview. It also supports on-demand comic lookup and navigation.
 
 ## Features
 
@@ -11,7 +11,7 @@ The bot sends each comic as one message: the image (when available) with a capti
 - Maintains a separate delivery position and navigation cursor for each user
 - Protects access with an approve/reject request flow
 - Supports pausing and resuming notifications
-- Handles animated GIFs, transparent images, and oversized or incompatible images
+- Handles animated GIFs and transparent images, sends oversized images as files, and links to incompatible ones
 - Alerts the admin about repeated failures, unexpected errors, and users who block the bot
 
 ## Commands
@@ -155,13 +155,18 @@ When a comic fetch or delivery fails, the bot keeps delivery progress and retrie
 
 ## Image handling
 
-Before sending an image, the bot verifies Telegram compatibility:
+A still image is sent as an inline photo only if it fits all of these limits:
 
-- Maximum image size: 10 MB
-- Maximum width plus height: 10,000 pixels
-- Maximum aspect ratio: 20:1
+- At most 10 MB
+- Width plus height at most 10,000 pixels
+- Aspect ratio at most 20:1
+- Longer side at most 2133 pixels. Telegram scales photos down to roughly 1280 pixels, and shrinking below 60% makes text hard to read
 
-Animated GIFs are sent as animations. Transparency is flattened onto white because Telegram's dark theme can otherwise render transparent areas as black. Special or interactive comics (those with extra parts or a non-image file, or listed in `MAIN_SITE_ONLY`) are linked from the xkcd main site instead, and so is any image Telegram rejects.
+Otherwise it is sent as a file, at full resolution, with the same caption. Images over 50 MB can't be uploaded by a bot and are linked from the xkcd main site.
+
+Animated GIFs are sent as animations. Transparency is flattened onto white because Telegram's dark theme can otherwise render transparent areas as black.
+
+Special or interactive comics (those with a non-image file, with `extra_parts` other than `social_preview`, or listed in `MAIN_SITE_ONLY`) are linked from the xkcd main site, as are images that can't be decoded or that Telegram rejects. `social_preview` is only a crop used for link previews, so it is ignored and never sent. The log records why a comic fell back to the link.
 
 ## Testing
 
